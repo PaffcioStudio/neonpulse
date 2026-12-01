@@ -8,6 +8,7 @@ import {
 import { getCoverSrc, COVER_PLACEHOLDER, formatTime } from '../../utils';
 import { REPEAT_MODES } from '../../hooks/usePlayer';
 import HeartButton from '../HeartButton';
+import { useProgress } from '../../hooks/progressStore';
 
 const API_URL = (typeof window !== 'undefined' && window.location?.protocol === 'http:')
   ? '/api'
@@ -32,8 +33,8 @@ function findActiveLine(lines, t) {
 }
 
 export default function NowPlayingView({
-  currentSong, isPlaying, progress, volume, isMuted,
-  repeatMode, isShuffle, queue,
+  currentSong, isPlaying, volume, isMuted,
+  repeatMode, isShuffle, queue, queueIndex = -1, onJumpTo,
   handlePlayPause, handleNext, handlePrev, seekTo,
   setVolume, setIsMuted, setIsShuffle, cycleRepeat,
   onToggleFavorite, onClose, displayList,
@@ -41,6 +42,7 @@ export default function NowPlayingView({
   audioRef, animationsEnabled = true, isClosing = false,
 }) {
   const { t } = useTranslation(['player', 'common', 'modals']);
+  const progress = useProgress();
   const [tab, setTab] = useState('cover'); // cover | lyrics | queue
   const [lyrics, setLyrics] = useState(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
@@ -146,7 +148,7 @@ export default function NowPlayingView({
     <div className={`fixed inset-0 z-[150] flex flex-col overflow-hidden ${
       animationsEnabled ? (isClosing ? 'np-full-exit' : 'np-full-enter') : ''
     }`}
-      style={{ background: `linear-gradient(180deg, ${ambientColor} 0%, #09090b 100%)` }}>
+      style={{ background: `linear-gradient(180deg, ${ambientColor} 0%, rgb(var(--n-950)) 100%)` }}>
 
       {/* Top bar */}
       <div className="flex items-center justify-between px-6 pt-6 pb-2 flex-shrink-0">
@@ -207,10 +209,10 @@ export default function NowPlayingView({
             {/* Song info */}
             <div className="w-full flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <h2 className="text-xl font-black text-white truncate leading-tight">
+                <h2 className="selectable text-xl font-black text-white truncate leading-tight">
                   {currentSong?.title || t('nothingPlaying', { ns: 'player' })}
                 </h2>
-                <p className="text-zinc-400 text-sm mt-1 truncate">
+                <p className="selectable text-zinc-400 text-sm mt-1 truncate">
                   {currentSong?.artist || ''}
                   {currentSong?.album ? <span className="text-zinc-600"> · {currentSong.album}</span> : ''}
                 </p>
@@ -258,12 +260,12 @@ export default function NowPlayingView({
               </button>
               <button
                 onClick={() => handlePlayPause(displayList)}
-                className="w-16 h-16 rounded-full flex items-center justify-center transition-transform hover:scale-105 active:scale-95 shadow-xl"
-                style={{ background: 'linear-gradient(135deg, var(--accent-from), var(--accent-to))', boxShadow: '0 8px 32px var(--accent-glow)' }}
+                className="w-16 h-16 rounded-full flex items-center justify-center transition-transform hover:scale-105 active:scale-95 shadow-xl accent-gradient"
+                style={{ boxShadow: '0 8px 32px var(--accent-glow)' }}
               >
                 {isPlaying
-                  ? <Pause size={28} fill="white" className="text-white" />
-                  : <Play  size={28} fill="white" className="text-white ml-1" />}
+                  ? <Pause size={28} fill="currentColor" className="text-white" />
+                  : <Play  size={28} fill="currentColor" className="text-white ml-1" />}
               </button>
               <button onClick={handleNext}
                 className="p-2 rounded-xl text-zinc-300 hover:text-white transition-colors">
@@ -328,7 +330,7 @@ export default function NowPlayingView({
             ))}
             {/* Zwykły tekst */}
             {!lrcParsed && lyrics && (
-              <pre className="text-zinc-400 text-sm whitespace-pre-wrap text-center leading-relaxed font-sans px-4">
+              <pre className="selectable text-zinc-400 text-sm whitespace-pre-wrap text-center leading-relaxed font-sans px-4">
                 {lyrics}
               </pre>
             )}
@@ -344,13 +346,13 @@ export default function NowPlayingView({
                 <p className="text-sm">{t('queueEmpty', { ns: 'player' })}</p>
               </div>
             ) : queue.map((song, i) => {
-              const isCurrent = song.id === currentSong?.id;
+              const isCurrent = i === queueIndex;
               return (
-                <div key={`${song.id}-${i}`}
+                <div key={song._qid || `${song.id}-${i}`}
                   className={`flex items-center gap-3 px-3 py-2.5 rounded-xl cursor-pointer transition-colors ${
                     isCurrent ? 'bg-white/8 accent-border-subtle border' : 'border border-transparent hover:bg-white/5'
                   }`}
-                  onClick={() => handlePlayPause(queue, i)}>
+                  onClick={() => { if (!isCurrent) onJumpTo?.(i); }}>
                   <div className="w-6 text-center flex-shrink-0">
                     {isCurrent
                       ? <Volume2 size={13} className="accent-text mx-auto" />

@@ -1,7 +1,8 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import { shuffleArray, getCoverSrc } from '../utils';
-
+import { useState, useEffect, useRef, useCallback, useReducer, useMemo } from 'react';
+import { getCoverSrc } from '../utils';
 import { ipcRenderer } from '../ipc';
+import { progressStore } from './progressStore';
+import { queueReducer, initialQueueState } from './queueModel';
 
 export const REPEAT_MODES = { OFF: 'off', ALL: 'all', ONE: 'one' };
 
@@ -21,9 +22,9 @@ function save(key, val) {
   try { localStorage.setItem(key, JSON.stringify(val)); } catch {}
 }
 
-// ─── Crossfade engine ─────────────────────────────────────────
-// Tworzymy drugi element audio wyłącznie do przeładowania/fade-out
 const CROSSFADE_SEC = 2;
+const PRELOAD_SEC = 12;     // na ile sekund przed końcem wczytać następny utwór
+const MAX_ERRORS_IN_ROW = 5; // tyle nieodtwarzalnych plików z rzędu = stop
 
 const API_URL = (typeof window !== 'undefined' && window.location?.protocol === 'http:')
   ? '/api'
@@ -42,258 +43,337 @@ function toAbsoluteUrl(url) {
   catch { return url; }
 }
 
+function releaseElement(el) {
+  try { el.pause(); } catch {}
+  el.removeAttribute('src');
+  try { el.load(); } catch {}
+}
+
+// ─── Silnik odtwarzania ──────────────────────────────────────────
+// Dwa elementy <audio>: aktywny gra, drugi służy do wczytania następnego
+// utworu z wyprzedzeniem (gapless) albo do płynnego przejścia (crossfade).
+// Po przejściu role się zamieniają; `audioRef.current` zawsze wskazuje
+// element aktywny. Oba elementy przechodzą przez ten sam łańcuch Web Audio
+// (ReplayGain -> EQ -> analizator), więc EQ działa także w trakcie crossfade.
 export function usePlayer(settings, onError) {
   const rememberVol = settings?.rememberVolume !== false;
   const initVol     = rememberVol ? load(STORAGE_KEYS.volume, 100) : 100;
 
-  const [currentSong, setCurrentSong] = useState(null);
+  const [qs, dispatch] = useReducer(queueReducer, initialQueueState);
+  const { queue, index: queueIndex } = qs;
+  const currentSong = queueIndex >= 0 ? queue[queueIndex] || null : null;
+  const currentKey = currentSong?._qid || null;
+
   const [isPlaying,   setIsPlaying]   = useState(false);
-  const [progress,    setProgress]    = useState(0);
   const [volume,      setVolume]      = useState(initVol);
   const [isMuted,     setIsMuted]     = useState(false);
   const [repeatMode,  setRepeatMode]  = useState(REPEAT_MODES.OFF);
-  const [isShuffle,   setIsShuffle]   = useState(false);
-  const shuffleHistoryRef = useRef(new Set()); // id-ki już odtworzonych w trybie shuffle
-  const [queue,       setQueue]       = useState([]);
-  const [queueIndex,  setQueueIndex]  = useState(-1);
+  const [isShuffle,   setIsShuffleState] = useState(!!settings?.defaultShuffle);
 
-  const currentSongRef = useRef(null);
-  const audioRef      = useRef(new Audio());
-  const audioFadeRef  = useRef(new Audio()); // drugi element do crossfade
+  const elementsRef   = useRef(null);
+  if (!elementsRef.current) elementsRef.current = [new Audio(), new Audio()];
+  const audioRef      = useRef(elementsRef.current[0]); // aktywny element
   const audioCtxRef   = useRef(null);
   const analyserRef   = useRef(null);
-  const sourceRef     = useRef(null);
-  const eqFiltersRef  = useRef([]); // 10 BiquadFilterNode
-  const gainNodeRef    = useRef(null); // ReplayGain GainNode
-  const fadeTimerRef   = useRef(null); // fade-in timer
+  const eqFiltersRef  = useRef([]);
+  const gainNodeRef   = useRef(null);
 
-  // 10-pasmowy EQ – częstotliwości środkowe (Hz)
+  const preloadRef    = useRef(null); // { qid, el } następny utwór wczytany na drugim elemencie
+  const fadeRef       = useRef(null); // { from, to, timer, qid } trwający crossfade
+  const errorsRef     = useRef(0);
+
   const EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
-  const crossfadeTimer = useRef(null);
-  const gaplessTimer   = useRef(null);
 
-  // Aktualne wartości bez re-renderów (do callbacków)
-  const settingsRef    = useRef(settings);
-  const volumeRef      = useRef(initVol);
-  const isMutedRef     = useRef(false);
-  const repeatModeRef  = useRef(REPEAT_MODES.OFF);
-  const queueRef       = useRef([]);
-  const queueIndexRef  = useRef(-1);
+  // Aktualne wartości dla callbacków zdarzeń audio (bez ponownej rejestracji)
+  const stateRef = useRef(qs);           stateRef.current = qs;
+  const settingsRef = useRef(settings);  settingsRef.current = settings;
+  const volumeRef = useRef(initVol);     volumeRef.current = volume;
+  const isMutedRef = useRef(false);      isMutedRef.current = isMuted;
+  const repeatRef = useRef(REPEAT_MODES.OFF); repeatRef.current = repeatMode;
+  const shuffleRef = useRef(isShuffle);
+  const isPlayingRef = useRef(false);    isPlayingRef.current = isPlaying;
+  const onErrorRef = useRef(onError);    onErrorRef.current = onError;
 
-  useEffect(() => { settingsRef.current = settings; }, [settings]);
-  useEffect(() => { currentSongRef.current = currentSong; }, [currentSong]);
-  useEffect(() => { volumeRef.current   = volume;    }, [volume]);
-  useEffect(() => { isMutedRef.current  = isMuted;   }, [isMuted]);
-  useEffect(() => { repeatModeRef.current = repeatMode; }, [repeatMode]);
-  useEffect(() => { queueRef.current    = queue;      }, [queue]);
-  useEffect(() => { queueIndexRef.current = queueIndex; }, [queueIndex]);
-
-  // Refy do handleNext/handlePrev – zawsze aktualna wersja bez stałego dependency
-  const handleNextRef = useRef(null);
-  const handlePrevRef = useRef(null);
-
-  // ─── DefaultShuffle przy starcie ─────────────────────────────
-  useEffect(() => {
-    if (settings?.defaultShuffle) setIsShuffle(true);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // ─── Zapisz kolejkę + pozycję przy zamknięciu ─────────────────
-  useEffect(() => {
-    const onUnload = () => {
-      if (queueRef.current.length > 0) {
-        save(STORAGE_KEYS.queue,    queueRef.current.map(s => s.id));
-        save(STORAGE_KEYS.queueIdx, queueIndexRef.current);
-      }
-      if (audioRef.current && !audioRef.current.paused) {
-        save(STORAGE_KEYS.lastPos, audioRef.current.currentTime);
-      }
-    };
-    window.addEventListener('beforeunload', onUnload);
-    return () => window.removeEventListener('beforeunload', onUnload);
-  }, []);
+  const targetVolume = () => (isMutedRef.current ? 0 : volumeRef.current / 100);
+  const inactiveEl = () => elementsRef.current.find(el => el !== audioRef.current);
+  const nextIndex = () => {
+    const { queue: q, index } = stateRef.current;
+    return index + 1 < q.length ? index + 1 : -1;
+  };
 
   // ─── Audio Context ───────────────────────────────────────────
-  // AudioContext NIE może być tworzony automatycznie - przeglądarki i Electron
-  // wymagają gestu użytkownika. Tworzymy go przy pierwszym play().
-  function getOrCreateAudioCtx(audio) {
+  // Tworzony przy pierwszym play() (wymaga gestu użytkownika).
+  function ensureAudioCtx() {
     if (audioCtxRef.current) return audioCtxRef.current;
     const Ctx = window.AudioContext || window.webkitAudioContext;
-    audioCtxRef.current = new Ctx();
-    analyserRef.current = audioCtxRef.current.createAnalyser();
+    const ctx = new Ctx();
+    audioCtxRef.current = ctx;
+    analyserRef.current = ctx.createAnalyser();
     analyserRef.current.fftSize = 256;
     analyserRef.current.smoothingTimeConstant = 0.75;
 
-    // Buduj 10 filtrów peaking EQ
     eqFiltersRef.current = EQ_FREQS.map((freq, i) => {
-      const f = audioCtxRef.current.createBiquadFilter();
+      const f = ctx.createBiquadFilter();
       f.type = (i === 0) ? 'lowshelf' : (i === EQ_FREQS.length - 1) ? 'highshelf' : 'peaking';
       f.frequency.value = freq;
       f.gain.value = 0;
       f.Q.value = 1.4;
       return f;
     });
-
-    // Wczytaj zapisane wzmocnienia EQ z localStorage
     try {
-      const savedEq = localStorage.getItem('neonpulse_eq_gains');
-      if (savedEq) {
-        const gains = JSON.parse(savedEq);
-        if (Array.isArray(gains) && gains.length === 10) {
-          gains.forEach((g, i) => {
-            if (eqFiltersRef.current[i]) eqFiltersRef.current[i].gain.value = g;
-          });
-        }
+      const gains = JSON.parse(localStorage.getItem('neonpulse_eq_gains') || 'null');
+      if (Array.isArray(gains) && gains.length === 10) {
+        gains.forEach((g, i) => { if (eqFiltersRef.current[i]) eqFiltersRef.current[i].gain.value = g; });
       }
     } catch {}
 
     try {
-      sourceRef.current = audioCtxRef.current.createMediaElementSource(audio);
-      gainNodeRef.current = audioCtxRef.current.createGain();
+      gainNodeRef.current = ctx.createGain();
       gainNodeRef.current.gain.value = 1.0;
-      // source -> gainNode -> eq[0] -> ... -> eq[9] -> analyser -> destination
-      let node = sourceRef.current;
-      node.connect(gainNodeRef.current);
-      node = gainNodeRef.current;
-      for (const f of eqFiltersRef.current) {
-        node.connect(f);
-        node = f;
-      }
+      // oba elementy -> gain (ReplayGain) -> eq[0..9] -> analyser -> głośniki
+      for (const el of elementsRef.current) ctx.createMediaElementSource(el).connect(gainNodeRef.current);
+      let node = gainNodeRef.current;
+      for (const f of eqFiltersRef.current) { node.connect(f); node = f; }
       node.connect(analyserRef.current);
-      analyserRef.current.connect(audioCtxRef.current.destination);
-    } catch {}
-    return audioCtxRef.current;
+      analyserRef.current.connect(ctx.destination);
+    } catch (e) { console.warn('[AUDIO] Web Audio', e); }
+    return ctx;
   }
 
+  const resumeCtx = () => {
+    const ctx = ensureAudioCtx();
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+  };
+
+  const applyReplayGain = (song) => {
+    if (!gainNodeRef.current || !song) return;
+    const g = gainNodeRef.current.gain;
+    g.cancelScheduledValues(audioCtxRef.current.currentTime);
+    if (!settingsRef.current?.replayGainEnabled) { g.value = 1.0; return; }
+    // dB -> liniowo, max 4.0 żeby uniknąć przesterowania
+    g.value = Math.min(4.0, Math.pow(10, (song.replaygain ?? 0) / 20));
+  };
+
+  const applyFadeIn = () => {
+    if (!gainNodeRef.current || !audioCtxRef.current || !settingsRef.current?.fadeInOnPlay) return;
+    const ctx = audioCtxRef.current;
+    const g = gainNodeRef.current.gain;
+    const target = g.value;
+    g.setValueAtTime(0, ctx.currentTime);
+    g.linearRampToValueAtTime(target, ctx.currentTime + 0.8);
+  };
+
+  // ─── Crossfade / preload: sprzątanie ─────────────────────────
+  const cancelFade = useCallback(() => {
+    const f = fadeRef.current;
+    if (!f) return;
+    clearInterval(f.timer);
+    releaseElement(f.from);
+    f.to.volume = targetVolume();
+    fadeRef.current = null;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const dropPreload = () => {
+    const p = preloadRef.current;
+    if (!p) return;
+    if (p.el !== audioRef.current && !(fadeRef.current && fadeRef.current.to === p.el)) releaseElement(p.el);
+    preloadRef.current = null;
+  };
+
+  // ─── Przejścia między utworami ───────────────────────────────
+  // reason: 'ended' | 'next' | 'error'
+  const advance = useCallback((reason) => {
+    const { queue: q, index } = stateRef.current;
+    if (!q.length) return;
+    if (index + 1 < q.length) {
+      dispatch({ type: 'JUMP', index: index + 1 });
+      setIsPlaying(true);
+      return;
+    }
+    if (repeatRef.current === REPEAT_MODES.ALL) {
+      dispatch({ type: 'WRAP', shuffle: shuffleRef.current });
+      setIsPlaying(true);
+      return;
+    }
+    // Koniec kolejki bez powtarzania
+    if (reason !== 'next') setIsPlaying(false);
+  }, []);
+
+  const handleNext = useCallback(() => {
+    errorsRef.current = 0;
+    cancelFade();
+    advance('next');
+  }, [advance, cancelFade]);
+
+  const handlePrev = useCallback(() => {
+    errorsRef.current = 0;
+    cancelFade();
+    const a = audioRef.current;
+    const { queue: q, index } = stateRef.current;
+    if (a.currentTime > 3 || !q.length) { a.currentTime = 0; return; }
+    if (index > 0) dispatch({ type: 'JUMP', index: index - 1 });
+    else if (repeatRef.current === REPEAT_MODES.ALL) dispatch({ type: 'JUMP', index: q.length - 1 });
+    else { a.currentTime = 0; return; }
+    setIsPlaying(true);
+  }, [cancelFade]);
+
+  const handleNextRef = useRef(handleNext); handleNextRef.current = handleNext;
+  const handlePrevRef = useRef(handlePrev); handlePrevRef.current = handlePrev;
+
+  // ─── Zdarzenia elementów audio ───────────────────────────────
   useEffect(() => {
-    const audio = audioRef.current;
-    audio.volume = initVol / 100;
+    const els = elementsRef.current;
+    els.forEach(el => { el.preload = 'auto'; });
+    audioRef.current.volume = initVol / 100;
 
-    const onTimeUpdate = () => {
-      setProgress(audio.currentTime);
-      // Zapisz pozycję co 5s dla opcji przywracania startu
-      if ((settingsRef.current?.autoPlayLast || settingsRef.current?.rememberQueue) && Math.floor(audio.currentTime) % 5 === 0) {
-        save(STORAGE_KEYS.lastPos, audio.currentTime);
+    const maybePreload = (a) => {
+      const s = settingsRef.current;
+      if (!s?.gaplessPlayback && !s?.crossfade) return;
+      if (repeatRef.current === REPEAT_MODES.ONE) return;
+      const remaining = a.duration - a.currentTime;
+      if (!(remaining <= PRELOAD_SEC)) return;
+      const ni = nextIndex();
+      if (ni < 0) return;
+      const next = stateRef.current.queue[ni];
+      if (preloadRef.current?.qid === next._qid) return;
+      dropPreload();
+      const el = inactiveEl();
+      el.src = getAudioSrc(next);
+      el.volume = 0;
+      el.load();
+      preloadRef.current = { qid: next._qid, el };
+    };
+
+    const maybeCrossfade = (a) => {
+      if (!settingsRef.current?.crossfade || fadeRef.current) return;
+      if (repeatRef.current === REPEAT_MODES.ONE) return;
+      const remaining = a.duration - a.currentTime;
+      if (!(remaining <= CROSSFADE_SEC + 0.3)) return;
+      const ni = nextIndex();
+      if (ni < 0) return;
+      const next = stateRef.current.queue[ni];
+      if (preloadRef.current?.qid !== next._qid) {
+        dropPreload();
+        const el = inactiveEl();
+        el.src = getAudioSrc(next);
+        el.load();
+        preloadRef.current = { qid: next._qid, el };
       }
-      // Gapless – prebuffer następny 10s przed końcem
-      scheduleGapless(audio);
-      // Crossfade – zacznij fade-out CROSSFADE_SEC przed końcem
-      scheduleCrossfade(audio);
-    };
-    const onEnded = () => handleTrackEnd();
-    const onAudioError = () => {
-      const song = currentSongRef.current;
-      const name = song?.title || song?.path?.split('/').pop() || audio.src || '?';
-      if (onError) onError(name);
-      handleTrackEnd();
+      const from = a;
+      const to = preloadRef.current.el;
+      to.volume = 0;
+      to.currentTime = 0;
+      to.play().catch(() => {});
+      const steps = 30;
+      let i = 0;
+      const startVol = from.volume;
+      const timer = setInterval(() => {
+        i++;
+        const r = i / steps;
+        from.volume = Math.max(0, startVol * (1 - r));
+        to.volume = targetVolume() * r;
+        if (i >= steps) {
+          clearInterval(timer);
+          releaseElement(from);
+          to.volume = targetVolume();
+          fadeRef.current = null;
+        }
+      }, (CROSSFADE_SEC * 1000) / steps);
+      fadeRef.current = { from, to, timer, qid: next._qid };
+      // Przełącz stan od razu: efekt zmiany utworu zobaczy gotowy element.
+      dispatch({ type: 'JUMP', index: ni });
     };
 
-    audio.addEventListener('timeupdate', onTimeUpdate);
-    audio.addEventListener('ended', onEnded);
-    audio.addEventListener('error', onAudioError);
+    const onTimeUpdate = (e) => {
+      const a = e.target;
+      if (a !== audioRef.current) return;
+      progressStore.set(a.currentTime);
+      const s = settingsRef.current;
+      if ((s?.autoPlayLast || s?.rememberQueue) && Math.floor(a.currentTime) % 5 === 0) {
+        save(STORAGE_KEYS.lastPos, a.currentTime);
+      }
+      if (!Number.isFinite(a.duration) || a.paused) return;
+      maybePreload(a);
+      maybeCrossfade(a);
+    };
+    const onPlaying = (e) => { if (e.target === audioRef.current) errorsRef.current = 0; };
+    const onEnded = (e) => {
+      if (e.target !== audioRef.current) return;
+      if (repeatRef.current === REPEAT_MODES.ONE) {
+        e.target.currentTime = 0;
+        e.target.play().catch(() => {});
+        return;
+      }
+      advance('ended');
+    };
+    const onAudioError = (e) => {
+      const el = e.target;
+      if (!el.getAttribute('src')) return; // zwolniony element
+      if (el !== audioRef.current) {
+        if (preloadRef.current?.el === el) preloadRef.current = null; // nie udało się wczytać z wyprzedzeniem
+        return;
+      }
+      const song = stateRef.current.queue[stateRef.current.index];
+      onErrorRef.current?.(song?.title || song?.path?.split('/').pop() || '?');
+      errorsRef.current += 1;
+      const limit = Math.min(MAX_ERRORS_IN_ROW, stateRef.current.queue.length);
+      if (errorsRef.current >= limit) {
+        // Zabezpieczenie przed nieskończoną pętlą (np. repeat ONE albo same brakujące pliki)
+        setIsPlaying(false);
+        return;
+      }
+      advance('error');
+    };
 
-    // MPRIS position ticker – co 1s dla płynnego paska w KDE/GNOME
+    els.forEach(el => {
+      el.addEventListener('timeupdate', onTimeUpdate);
+      el.addEventListener('playing', onPlaying);
+      el.addEventListener('ended', onEnded);
+      el.addEventListener('error', onAudioError);
+    });
+
+    // Pozycja dla MPRIS (KDE/GNOME) co 1 s
     const ticker = setInterval(() => {
-      if (!audio.paused && audio.currentTime > 0) {
-        ipcRenderer.send('player:position', Math.floor(audio.currentTime * 1_000_000));
+      const a = audioRef.current;
+      if (!a.paused && a.currentTime > 0) {
+        ipcRenderer.send('player:position', Math.floor(a.currentTime * 1_000_000));
       }
     }, 1000);
 
     return () => {
-      audio.removeEventListener('timeupdate', onTimeUpdate);
-      audio.removeEventListener('ended', onEnded);
-      audio.removeEventListener('error', onAudioError);
+      els.forEach(el => {
+        el.removeEventListener('timeupdate', onTimeUpdate);
+        el.removeEventListener('playing', onPlaying);
+        el.removeEventListener('ended', onEnded);
+        el.removeEventListener('error', onAudioError);
+      });
       clearInterval(ticker);
     };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ─── Gapless – prebuffer ─────────────────────────────────────
-  function scheduleGapless(audio) {
-    if (!settingsRef.current?.gaplessPlayback) return;
-    if (!audio.duration || !isFinite(audio.duration)) return;
-    const remaining = audio.duration - audio.currentTime;
-    if (remaining > 12 || remaining < 0) return; // zaczyna prebuffer 12s przed końcem
-    if (gaplessTimer.current) return; // już zaplanowano
-
-    const q    = queueRef.current;
-    const idx  = queueIndexRef.current;
-    const next = q[idx + 1];
-    if (!next) return;
-
-    const fadeAudio = audioFadeRef.current;
-    fadeAudio.src    = getAudioSrc(next);
-    fadeAudio.volume = 0;
-    fadeAudio.load();
-    fadeAudio.play().catch(() => {});
-    fadeAudio.pause(); // tylko prebuffer
-    gaplessTimer.current = true;
-  }
-
-  // ─── Crossfade ───────────────────────────────────────────────
-  function scheduleCrossfade(audio) {
-    if (!settingsRef.current?.crossfade) return;
-    if (crossfadeTimer.current) return;
-    if (!audio.duration || !isFinite(audio.duration)) return;
-    const remaining = audio.duration - audio.currentTime;
-    if (remaining > CROSSFADE_SEC + 0.5) return;
-
-    const q    = queueRef.current;
-    const idx  = queueIndexRef.current;
-    const next = q[idx + 1];
-    if (!next) return;
-
-    crossfadeTimer.current = true;
-    const vol = isMutedRef.current ? 0 : volumeRef.current / 100;
-    const fadeAudio = audioFadeRef.current;
-
-    // Uruchom następny z głośnością 0
-    fadeAudio.src    = getAudioSrc(next);
-    fadeAudio.volume = 0;
-    fadeAudio.load();
-    fadeAudio.play().catch(() => {});
-
-    // Fade out główny, fade in nowy
-    const steps = 30;
-    const step  = CROSSFADE_SEC * 1000 / steps;
-    let i = 0;
-    const timer = setInterval(() => {
-      i++;
-      const ratio = i / steps;
-      audio.volume    = vol * (1 - ratio);
-      fadeAudio.volume = vol * ratio;
-      if (i >= steps) {
-        clearInterval(timer);
-        // Zamień role: fade staje się głównym
-        audio.pause();
-        audio.src = '';
-        // Przesuń stan
-        const nextIdx = idx + 1;
-        setQueueIndex(nextIdx);
-        setCurrentSong(next);
-        // Nie ruszaj isPlaying – zostaje true
-        // Przełącz audio – teraz fadeAudio gra, a audioRef dostanie nowy src
-        audioRef.current.src    = getAudioSrc(next);
-        audioRef.current.volume = vol;
-        // Synchronizuj pozycję
-        audioRef.current.currentTime = fadeAudio.currentTime;
-        audioRef.current.play().catch(() => {});
-        fadeAudio.pause();
-        fadeAudio.src = '';
-        crossfadeTimer.current = null;
-        gaplessTimer.current   = null;
-      }
-    }, step);
-  }
-
-  // ─── Zmiana głośności ────────────────────────────────────────
+  // ─── Zapis przy zamknięciu ───────────────────────────────────
   useEffect(() => {
-    const v = isMuted ? 0 : volume / 100;
-    audioRef.current.volume = v;
+    const onUnload = () => {
+      const { queue: q, index } = stateRef.current;
+      if (q.length > 0) {
+        save(STORAGE_KEYS.queue, q.map(s => s.id));
+        save(STORAGE_KEYS.queueIdx, index);
+      }
+      if (!audioRef.current.paused) save(STORAGE_KEYS.lastPos, audioRef.current.currentTime);
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => window.removeEventListener('beforeunload', onUnload);
+  }, []);
+
+  // ─── Głośność ────────────────────────────────────────────────
+  useEffect(() => {
+    if (!fadeRef.current) audioRef.current.volume = isMuted ? 0 : volume / 100;
     if (settingsRef.current?.rememberVolume !== false) save(STORAGE_KEYS.volume, volume);
   }, [volume, isMuted]);
 
-  // ─── Zapamiętaj kolejkę ──────────────────────────────────────
+  // ─── Zapamiętanie kolejki ────────────────────────────────────
   useEffect(() => {
     if ((settings?.rememberQueue || settings?.autoPlayLast) && queue.length > 0) {
       save(STORAGE_KEYS.queue, queue.map(s => s.id));
@@ -301,292 +381,219 @@ export function usePlayer(settings, onError) {
     }
   }, [queue, queueIndex, settings?.rememberQueue, settings?.autoPlayLast]);
 
-  // ─── ReplayGain: ustaw gain na podstawie tagu utworu ────────
-  const applyReplayGain = useCallback((song) => {
-    if (!gainNodeRef.current || !song) return;
-    if (!settingsRef.current?.replayGainEnabled) {
-      gainNodeRef.current.gain.value = 1.0;
-      return;
-    }
-    const rg = song.replaygain ?? 0; // dB
-    // dB -> linear: 10^(dB/20), clamp do max 4.0 żeby uniknąć clippingu
-    const linear = Math.min(4.0, Math.pow(10, rg / 20));
-    gainNodeRef.current.gain.value = linear;
-  }, []);
+  const sendPlayerUpdate = (song, playing) => {
+    if (!song) return;
+    ipcRenderer.send('player:update', {
+      title: song.title, artist: song.artist,
+      album: song.album, cover: getCoverSrc(song.cover) || '',
+      duration: song.duration, position: audioRef.current.currentTime, isPlaying: playing,
+      volume: isMutedRef.current ? 0 : volumeRef.current / 100,
+    });
+  };
 
-  // ─── Fade-in: delikatne wejście głośności przy starcie ───────
-  const applyFadeIn = useCallback((targetVol) => {
-    if (!gainNodeRef.current || !audioCtxRef.current) return;
-    if (!settingsRef.current?.fadeInOnPlay) return;
-    const ctx  = audioCtxRef.current;
-    const gain = gainNodeRef.current.gain;
-    const rg   = gain.value; // aktualny gain po ReplayGain
-    gain.setValueAtTime(0, ctx.currentTime);
-    gain.linearRampToValueAtTime(rg, ctx.currentTime + 0.8);
-  }, []);
-
-  // ─── Zmiana utworu ───────────────────────────────────────────
+  // ─── Zmiana bieżącego utworu ─────────────────────────────────
   useEffect(() => {
-    const audio = audioRef.current;
     if (!currentSong) return;
+    const fade = fadeRef.current;
+    const pre = preloadRef.current;
+    let startedFresh = true;
 
-    crossfadeTimer.current = null;
-    gaplessTimer.current   = null;
-
-    const url = getAudioSrc(currentSong);
-    if (decodeURI(audio.src || '') !== decodeURI(toAbsoluteUrl(url))) {
-      audio.src = url;
-      audio.load();
+    if (fade && fade.qid === currentKey) {
+      // Crossfade już gra nowy utwór na drugim elemencie: tylko zamiana ról.
+      audioRef.current = fade.to;
+      preloadRef.current = null;
+      startedFresh = false;
+    } else {
+      cancelFade();
+      if (pre && pre.qid === currentKey) {
+        // Gapless: następny utwór jest już wczytany, zamieniamy elementy.
+        const old = audioRef.current;
+        audioRef.current = pre.el;
+        preloadRef.current = null;
+        releaseElement(old);
+        audioRef.current.currentTime = 0;
+      } else {
+        dropPreload();
+        const a = audioRef.current;
+        const url = getAudioSrc(currentSong);
+        if (decodeURI(a.src || '') !== decodeURI(toAbsoluteUrl(url))) {
+          a.src = url;
+          a.load();
+        }
+      }
+      audioRef.current.volume = targetVolume();
     }
-    audio.volume = isMuted ? 0 : volume / 100;
 
-    // Zachowaj ostatni utwór dla opcji startowego odtwarzania / wznowienia.
+    const a = audioRef.current;
     if (settings?.autoPlayLast || settings?.rememberQueue) {
       const lastId  = load(STORAGE_KEYS.lastSong, null);
       const lastPos = load(STORAGE_KEYS.lastPos,  0);
-      if (lastId === currentSong.id && lastPos > 0) {
-        audio.currentTime = lastPos;
-      }
+      if (startedFresh && lastId === currentSong.id && lastPos > 0 && a.currentTime < 1) a.currentTime = lastPos;
       save(STORAGE_KEYS.lastSong, currentSong.id);
       save(STORAGE_KEYS.lastPos,  0);
     }
 
-    if (isPlaying) {
-      const ctx = getOrCreateAudioCtx(audio);
-      ctx.state === 'suspended' && ctx.resume();
+    if (isPlayingRef.current) {
+      resumeCtx();
       applyReplayGain(currentSong);
-      applyFadeIn(audio.volume);
-      audio.play().catch(e => console.error('[PLAY]', e));
+      if (startedFresh) applyFadeIn();
+      a.play().catch(e => console.error('[PLAY]', e));
     }
-
-    ipcRenderer.send('player:update', {
-      title: currentSong.title, artist: currentSong.artist,
-      album: currentSong.album, cover: getCoverSrc(currentSong.cover) || '',
-      duration: currentSong.duration, position: audio.currentTime, isPlaying,
-      volume: isMuted ? 0 : volume / 100,
-    });
+    sendPlayerUpdate(currentSong, isPlayingRef.current);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentSong]);
+  }, [currentKey]);
 
-  // ─── Play/Pause ──────────────────────────────────────────────
+  // Zmiana metadanych bieżącego wpisu (tagi, okładka, ulubione) -> MPRIS/tray
   useEffect(() => {
-    const audio = audioRef.current;
+    if (currentSong) sendPlayerUpdate(currentSong, isPlayingRef.current);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentSong?.title, currentSong?.artist, currentSong?.album, currentSong?.cover]);
+
+  // ─── Play / pauza ────────────────────────────────────────────
+  useEffect(() => {
+    const a = audioRef.current;
     if (isPlaying) {
-      const ctx = getOrCreateAudioCtx(audio);
-      ctx.state === 'suspended' && ctx.resume();
-      audio.play().catch(() => {});
+      if (!a.getAttribute('src')) return;
+      resumeCtx();
+      if (currentSong) applyReplayGain(currentSong);
+      a.play().catch(() => {});
     } else {
-      audio.pause();
+      cancelFade();
+      a.pause();
     }
-    if (currentSong) {
-      ipcRenderer.send('player:update', {
-        title: currentSong.title, artist: currentSong.artist,
-        album: currentSong.album, cover: getCoverSrc(currentSong.cover) || '',
-        duration: currentSong.duration, position: audio.currentTime, isPlaying,
-        volume: isMuted ? 0 : volume / 100,
-      });
-    }
+    sendPlayerUpdate(currentSong, isPlaying);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isPlaying]);
 
-  // ─── IPC: komendy ────────────────────────────────────────────
+  // ─── IPC: komendy z MPRIS / traya / klawiszy multimedialnych ──
   useEffect(() => {
     const handler = (_, cmd) => {
       switch (cmd) {
         case 'play':      setIsPlaying(true);    break;
         case 'pause':     setIsPlaying(false);   break;
         case 'playpause': setIsPlaying(p => !p); break;
-        case 'next':      handleNextRef.current?.();  break;
-        case 'previous':  handlePrevRef.current?.();  break;
+        case 'next':      handleNextRef.current();  break;
+        case 'previous':  handlePrevRef.current();  break;
+        default: break;
       }
     };
     ipcRenderer.on('player:command', handler);
     return () => ipcRenderer.removeListener('player:command', handler);
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ─── IPC: głośność z tray ────────────────────────────────────
   useEffect(() => {
     const handler = (_, delta) => {
       setIsMuted(false);
-      setVolume(v => {
-        const next = Math.max(0, Math.min(100, v + Math.round(delta * 100)));
-        audioRef.current.volume = next / 100;
-        return next;
-      });
+      setVolume(v => Math.max(0, Math.min(100, v + Math.round(delta * 100))));
     };
     ipcRenderer.on('player:volume-delta', handler);
     return () => ipcRenderer.removeListener('player:volume-delta', handler);
   }, []);
 
-  // ─── IPC: seek z systemu (MPRIS pasek postępu, klawisze) ───────
   useEffect(() => {
     const handler = (_, seconds) => {
-      if (audioRef.current && !isNaN(seconds)) {
+      if (!Number.isNaN(seconds)) {
+        cancelFade();
         audioRef.current.currentTime = seconds;
-        setProgress(seconds);
+        progressStore.set(seconds);
       }
     };
-    // app:seek-to - wysyłane przez electron-main gdy użytkownik przesuwa pasek w KDE/GNOME
     ipcRenderer.on('app:seek-to', handler);
     return () => ipcRenderer.removeListener('app:seek-to', handler);
-  }, []);
+  }, [cancelFade]);
 
-  // ─── Shuffle: wybierz następny indeks bez powtórzeń ─────────
-  const pickNextIdx = useCallback((q, currentIdx) => {
-    if (!isShuffle || q.length <= 1) {
-      return (currentIdx + 1) % q.length;
-    }
-    const notPlayed = q
-      .map((song, index) => ({ song, index }))
-      .filter(({ song, index }) => index !== currentIdx && !shuffleHistoryRef.current.has(song.id))
-      .map(({ index }) => index);
-    if (notPlayed.length === 0) {
-      // Cały cykl odtworzony – reset historii
-      shuffleHistoryRef.current.clear();
-      const all = q.map((_, i) => i).filter(i => i !== currentIdx);
-      if (all.length === 0) return currentIdx;
-      return all[Math.floor(Math.random() * all.length)];
-    }
-    return notPlayed[Math.floor(Math.random() * notPlayed.length)];
-  }, [isShuffle]);
-
-  // ─── Track end handler ───────────────────────────────────────
-  const handleTrackEnd = useCallback(() => {
-    crossfadeTimer.current = null;
-    gaplessTimer.current   = null;
-    setQueue(prevQ => {
-      setQueueIndex(prevIdx => {
-        if (repeatModeRef.current === REPEAT_MODES.ONE) {
-          audioRef.current.currentTime = 0;
-          audioRef.current.play().catch(() => {});
-          return prevIdx;
-        }
-        if (prevQ[prevIdx]) shuffleHistoryRef.current.add(prevQ[prevIdx].id);
-        const next = pickNextIdx(prevQ, prevIdx);
-        // Jeśli shuffle i wróciło do tego samego – wszystko odtworzone
-        if (next === prevIdx && prevQ.length > 1 && repeatModeRef.current !== REPEAT_MODES.ALL) {
-          setIsPlaying(false);
-          return prevIdx;
-        }
-        if (next <= prevIdx && !isShuffle) {
-          // koniec listy bez repeat
-          if (repeatModeRef.current === REPEAT_MODES.ALL) {
-            shuffleHistoryRef.current.clear();
-            setCurrentSong(prevQ[0]);
-            setIsPlaying(true);
-            return 0;
-          }
-          setIsPlaying(false);
-          return prevIdx;
-        }
-        setCurrentSong(prevQ[next]);
-        setIsPlaying(true);
-        return next;
-      });
-      return prevQ;
-    });
-  }, [pickNextIdx, isShuffle]);
-
-  const handleNext = useCallback(() => {
-    crossfadeTimer.current = null;
-    gaplessTimer.current   = null;
-    const q = queueRef.current, idx = queueIndexRef.current;
-    if (!q.length) return;
-    if (q[idx]) shuffleHistoryRef.current.add(q[idx].id);
-    const next = pickNextIdx(q, idx);
-    setQueueIndex(next); setCurrentSong(q[next]); setIsPlaying(true);
-  }, [pickNextIdx]);
-
-  const handlePrev = useCallback(() => {
-    crossfadeTimer.current = null;
-    if (audioRef.current.currentTime > 3) { audioRef.current.currentTime = 0; return; }
-    const q = queueRef.current, idx = queueIndexRef.current;
-    if (!q.length) return;
-    const prev = (idx - 1 + q.length) % q.length;
-    setQueueIndex(prev); setCurrentSong(q[prev]); setIsPlaying(true);
-  }, []);
-
-  // Aktualizuj refy po każdej zmianie (żeby IPC handler zawsze miał aktualną wersję)
-  useEffect(() => { handleNextRef.current = handleNext; }, [handleNext]);
-  useEffect(() => { handlePrevRef.current = handlePrev; }, [handlePrev]);
-
-  const removeFromQueue = useCallback((removeIdx) => {
-    setQueue(prev => {
-      const next = prev.filter((_, i) => i !== removeIdx);
-      setQueueIndex(prevIdx => {
-        if (removeIdx < prevIdx) return prevIdx - 1;
-        if (removeIdx === prevIdx) {
-          const playNext = Math.min(prevIdx, next.length - 1);
-          if (playNext >= 0) { setCurrentSong(next[playNext]); setIsPlaying(true); }
-          else { setIsPlaying(false); }
-          return playNext;
-        }
-        return prevIdx;
-      });
-      return next;
-    });
-  }, []);
-
-  const reorderQueue = useCallback((fromIdx, toIdx) => {
-    if (fromIdx === toIdx) return;
-    setQueue(prev => {
-      const next = [...prev];
-      const [moved] = next.splice(fromIdx, 1);
-      next.splice(toIdx, 0, moved);
-      setQueueIndex(prevIdx => {
-        if (prevIdx === fromIdx) return toIdx;
-        if (fromIdx < prevIdx && toIdx >= prevIdx) return prevIdx - 1;
-        if (fromIdx > prevIdx && toIdx <= prevIdx) return prevIdx + 1;
-        return prevIdx;
-      });
-      return next;
-    });
+  // ─── API kolejki ─────────────────────────────────────────────
+  const setIsShuffle = useCallback((valOrFn) => {
+    const next = typeof valOrFn === 'function' ? valOrFn(shuffleRef.current) : !!valOrFn;
+    if (next === shuffleRef.current) return;
+    shuffleRef.current = next; // od razu, żeby playFromList w tym samym kliknięciu to widział
+    setIsShuffleState(next);
+    dropPreload();
+    dispatch({ type: 'SET_SHUFFLE', on: next });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const playFromList = useCallback((song, list) => {
     if (!song) return;
-    crossfadeTimer.current = null;
-    gaplessTimer.current   = null;
-    let q = isShuffle ? shuffleArray(list) : [...list];
-    const idx = q.findIndex(s => s.id === song.id);
-    if (idx > 0) { const [item] = q.splice(idx, 1); q.unshift(item); }
-    setQueue(q); setQueueIndex(0); setCurrentSong(song); setIsPlaying(true);
-  }, [isShuffle]);
+    errorsRef.current = 0;
+    const base = Array.isArray(list) && list.some(s => s.id === song.id) ? list : [song, ...(list || [])];
+    dispatch({ type: 'SET_LIST', list: base, songId: song.id, shuffle: shuffleRef.current });
+    setIsPlaying(true);
+  }, []);
+
+  const jumpTo = useCallback((idx) => {
+    errorsRef.current = 0;
+    dispatch({ type: 'JUMP', index: idx });
+    setIsPlaying(true);
+  }, []);
 
   const addToQueue = useCallback((song) => {
-    setQueue(prev => {
-      const next = [...prev, song];
-      if (prev.length === 0) { setQueueIndex(0); setCurrentSong(song); setIsPlaying(true); }
-      return next;
-    });
+    const empty = stateRef.current.queue.length === 0;
+    dispatch({ type: 'ADD', song });
+    if (empty) setIsPlaying(true);
   }, []);
 
   const playNextInQueue = useCallback((song) => {
-    const q = queueRef.current, idx = queueIndexRef.current;
-    if (q.length === 0) { playFromList(song, [song]); return; }
-    setQueue(prev => { const nq = [...prev]; nq.splice(idx + 1, 0, song); return nq; });
+    const empty = stateRef.current.queue.length === 0;
+    dispatch({ type: 'PLAY_NEXT', song });
+    if (empty) setIsPlaying(true);
+  }, []);
+
+  const removeFromQueue = useCallback((idx) => {
+    const { queue: q, index } = stateRef.current;
+    if (idx === index && q.length === 1) setIsPlaying(false);
+    dropPreload();
+    dispatch({ type: 'REMOVE', index: idx });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const reorderQueue = useCallback((from, to) => {
+    dropPreload();
+    dispatch({ type: 'MOVE', from, to });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const clearUpcoming = useCallback(() => {
+    dropPreload();
+    dispatch({ type: 'CLEAR_UPCOMING' });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Zgodność ze starym API (przywracanie sesji, aktualizacja ulubionych/tagów)
+  const setQueue = useCallback((valOrFn) => {
+    if (typeof valOrFn === 'function') dispatch({ type: 'MAP_QUEUE', fn: valOrFn });
+    else dispatch({ type: 'RESTORE', songs: valOrFn || [], index: stateRef.current.index });
+  }, []);
+  const setQueueIndex = useCallback((i) => dispatch({ type: 'JUMP', index: i }), []);
+  const setCurrentSong = useCallback((valOrFn) => {
+    if (typeof valOrFn === 'function') { dispatch({ type: 'PATCH_CURRENT', fn: valOrFn }); return; }
+    if (!valOrFn) return;
+    const { queue: q, index } = stateRef.current;
+    if (q[index]?.id === valOrFn.id) { dispatch({ type: 'PATCH_CURRENT', fn: valOrFn }); return; }
+    const found = q.findIndex(s => s.id === valOrFn.id);
+    if (found >= 0) dispatch({ type: 'JUMP', index: found });
+    else playFromList(valOrFn, [valOrFn]);
   }, [playFromList]);
 
   const handlePlayPause = useCallback((displayList) => {
-    if (!currentSong && displayList?.length > 0) { playFromList(displayList[0], displayList); return; }
+    if (!stateRef.current.queue.length && displayList?.length > 0) { playFromList(displayList[0], displayList); return; }
     setIsPlaying(p => !p);
-  }, [currentSong, playFromList]);
+  }, [playFromList]);
 
-  const cycleRepeat = () =>
-    setRepeatMode(m => m === REPEAT_MODES.OFF ? REPEAT_MODES.ALL : m === REPEAT_MODES.ALL ? REPEAT_MODES.ONE : REPEAT_MODES.OFF);
+  const cycleRepeat = useCallback(() =>
+    setRepeatMode(m => m === REPEAT_MODES.OFF ? REPEAT_MODES.ALL : m === REPEAT_MODES.ALL ? REPEAT_MODES.ONE : REPEAT_MODES.OFF), []);
 
-  const seekTo = (ratio) => {
-    crossfadeTimer.current = null;
-    const dur = audioRef.current.duration;
-    if (Number.isFinite(dur)) {
-      const newPos = Math.max(0, Math.min(1, ratio)) * dur;
-      audioRef.current.currentTime = newPos;
-      // Natychmiast poinformuj MPRIS o nowej pozycji (pełna obsługa seek bar w KDE/GNOME)
-      ipcRenderer.send('player:position', Math.floor(newPos * 1_000_000));
-      ipcRenderer.send('player:seeked',   Math.floor(newPos * 1_000_000));
-    }
-  };
+  const seekTo = useCallback((ratio) => {
+    const a = audioRef.current;
+    const dur = a.duration;
+    if (!Number.isFinite(dur)) return;
+    cancelFade();
+    const newPos = Math.max(0, Math.min(1, ratio)) * dur;
+    a.currentTime = newPos;
+    progressStore.set(newPos);
+    ipcRenderer.send('player:position', Math.floor(newPos * 1_000_000));
+    ipcRenderer.send('player:seeked',   Math.floor(newPos * 1_000_000));
+  }, [cancelFade]);
 
   const handleVolumeScroll = useCallback((e) => {
     e.preventDefault();
@@ -595,23 +602,36 @@ export function usePlayer(settings, onError) {
     setVolume(v => Math.max(0, Math.min(100, v + delta)));
   }, []);
 
-  return {
+  const setEqGain = useCallback((bandIndex, gainDb) => {
+    const f = eqFiltersRef.current[bandIndex];
+    if (f) f.gain.value = gainDb;
+  }, []);
+
+  // Granica bloku ręcznie dodanych utworów (sekcje w panelu kolejki)
+  const manualUpcomingCount = useMemo(() => {
+    let n = 0;
+    for (let i = queueIndex + 1; i < queue.length && queue[i]._manual; i++) n++;
+    return n;
+  }, [queue, queueIndex]);
+
+  const api = {
     currentSong, setCurrentSong,
     isPlaying, setIsPlaying,
-    progress, setProgress,
+    getProgress: progressStore.get, setProgress: progressStore.set,
     volume, setVolume,
     isMuted, setIsMuted,
     repeatMode, cycleRepeat,
     isShuffle, setIsShuffle,
     queue, setQueue,
     queueIndex, setQueueIndex,
+    manualUpcomingCount,
     audioRef, analyserRef, eqFiltersRef, EQ_FREQS,
-    playFromList, addToQueue, playNextInQueue, removeFromQueue, reorderQueue,
+    playFromList, addToQueue, playNextInQueue, removeFromQueue, reorderQueue, clearUpcoming, jumpTo,
     handlePlayPause, handleNext, handlePrev,
     seekTo, handleVolumeScroll,
-    setEqGain: (bandIndex, gainDb) => {
-      const f = eqFiltersRef.current[bandIndex];
-      if (f) f.gain.value = gainDb;
-    },
+    setEqGain,
   };
+  // Tylko w trybie deweloperskim: dostęp z DevTools do testów silnika.
+  if (import.meta.env?.DEV) window.__npPlayer = api;
+  return api;
 }

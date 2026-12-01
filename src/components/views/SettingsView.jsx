@@ -9,6 +9,7 @@ import {
 import { THEMES } from '../../utils';
 import EqualizerPanel from '../EqualizerPanel';
 import { ipcRenderer } from '../../ipc';
+import { useWindowFrame, windowActions } from '../../hooks/useWindowFrame';
 import licenseText from '../../../LICENSE?raw';
 
 function formatBytes(bytes) {
@@ -24,8 +25,33 @@ function formatBytes(bytes) {
   return `${value.toFixed(decimals)} ${units[unit]}`;
 }
 
-export default function SettingsView({ musicPaths, library, scanInfo, onAddFolder, onRemovePath, onRescan, settings, onSettingChange, lastfm, setEqGain, eqFiltersRef, EQ_FREQS }) {
+export default function SettingsView({ musicPaths, library, scanInfo, onAddFolder, onRemovePath, onRescan, onFillMissing, settings, onSettingChange, lastfm, setEqGain, eqFiltersRef, EQ_FREQS }) {
   const { t } = useTranslation(['common', 'settings']);
+  const windowFrame = useWindowFrame();
+
+  // ─── Renderowanie GPU/CPU ───────────────────────────────────
+  const [gpu, setGpu] = useState(null);
+  const [gpuNeedsRestart, setGpuNeedsRestart] = useState(false);
+  const [gpuName, setGpuName] = useState('');
+  useEffect(() => {
+    ipcRenderer.invoke('gpu:get').then(setGpu).catch(() => {});
+    // Nazwa karty z WebGL (np. „NVIDIA GeForce RTX 3060”), tylko gdy działa GPU
+    try {
+      const gl = document.createElement('canvas').getContext('webgl');
+      const dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
+      const raw = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : '';
+      const m = /ANGLE \([^,]+,\s*([^/,(]+)/.exec(raw || '');
+      setGpuName((m ? m[1] : raw || '').trim());
+    } catch {}
+  }, []);
+  const setGpuMode = async (mode) => {
+    if (!gpu || mode === gpu.mode && !gpu.autoDisabled) return;
+    await ipcRenderer.invoke('gpu:set-mode', mode);
+    const next = await ipcRenderer.invoke('gpu:get');
+    setGpu(next);
+    const wantGpu = mode !== 'cpu';
+    setGpuNeedsRestart(wantGpu !== (next.active === 'gpu'));
+  };
 
   const TABS = [
     { id: 'library',      label: t('library', { ns: 'common' }),  icon: Database },
@@ -41,6 +67,8 @@ export default function SettingsView({ musicPaths, library, scanInfo, onAddFolde
     { id: 'bars', label: t('visualizerModes.bars', { ns: 'settings' }), desc: t('visualizerModes.barsDesc', { ns: 'settings' }) },
     { id: 'tunnel', label: t('visualizerModes.tunnel', { ns: 'settings' }), desc: t('visualizerModes.tunnelDesc', { ns: 'settings' }) },
     { id: 'aurora', label: t('visualizerModes.aurora', { ns: 'settings' }), desc: t('visualizerModes.auroraDesc', { ns: 'settings' }) },
+    { id: 'orbit', label: t('visualizerModes.orbit', { ns: 'settings' }), desc: t('visualizerModes.orbitDesc', { ns: 'settings' }) },
+    { id: 'horizon', label: t('visualizerModes.horizon', { ns: 'settings' }), desc: t('visualizerModes.horizonDesc', { ns: 'settings' }) },
   ];
   const [activeTab, setActiveTab]   = useState('library');
   const [visible,   setVisible]     = useState(true);
@@ -241,6 +269,20 @@ export default function SettingsView({ musicPaths, library, scanInfo, onAddFolde
               <FolderPlus size={16} /> {t('addMusicFolder', { ns: 'settings' })}
             </button>
           </Card>
+          <Card title={t('fillMissing', { ns: 'settings' })} subtitle={t('fillMissingDesc', { ns: 'settings' })}
+            action={
+              <button onClick={onFillMissing} disabled={scanInfo.isScanning || !musicPaths.length}
+                className={`flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-full border transition-colors ${
+                  scanInfo.isScanning ? 'border-zinc-700 text-zinc-600 cursor-not-allowed' : 'border-zinc-700 text-zinc-400 hover:border-zinc-500 hover:text-white'
+                }`}>
+                <Database size={11} />
+                {t('fillMissingButton', { ns: 'settings' })}
+              </button>
+            }
+          >
+            <p className="text-xs text-zinc-500 leading-relaxed">{t('fillMissingInfo', { ns: 'settings' })}</p>
+          </Card>
+
           <Card title={t('libraryStats', { ns: 'settings' })}>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {[
@@ -303,6 +345,64 @@ export default function SettingsView({ musicPaths, library, scanInfo, onAddFolde
               disabled={!s.minimizeToTray} disabledReason={t('requiresMinimizeToTray', { ns: 'settings' })} />
           </Card>
 
+          <Card title={t('advanced', { ns: 'settings' })} subtitle={t('advancedDesc', { ns: 'settings' })}>
+            <p className="text-sm font-medium text-zinc-300 mb-1">{t('renderMode', { ns: 'settings' })}</p>
+            <p className="text-xs text-zinc-500 mb-3">{t('renderModeDesc', { ns: 'settings' })}</p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {['auto', 'gpu', 'cpu'].map(m => {
+                const selected = (gpu?.mode || 'auto') === m;
+                return (
+                  <button key={m} onClick={() => setGpuMode(m)}
+                    className={`text-left p-3 rounded-xl border transition-all ${
+                      selected ? 'accent-bg accent-border text-white' : 'bg-black/25 border-zinc-800 text-zinc-400 hover:border-zinc-600 hover:text-zinc-200'
+                    }`}>
+                    <p className="text-sm font-semibold">{t(`renderMode_${m}`, { ns: 'settings' })}</p>
+                    <p className="text-[11px] text-zinc-500 mt-0.5 leading-snug">{t(`renderMode_${m}Desc`, { ns: 'settings' })}</p>
+                  </button>
+                );
+              })}
+            </div>
+            {gpu && (
+              <div className="mt-3 space-y-2">
+                <p className="text-xs text-zinc-400">
+                  {t('renderActive', { ns: 'settings' })}: <span className="font-semibold accent-text">{gpu.active === 'gpu' ? `GPU${gpuName ? ` (${gpuName})` : ''}` : 'CPU'}</span>
+                </p>
+                {gpu.autoDisabled && (
+                  <div className="rounded-xl border border-amber-400/25 bg-amber-400/[0.06] px-3 py-2.5 text-xs text-amber-200/90">
+                    {t('renderFellBack', { ns: 'settings', reason: gpu.reason })}
+                  </div>
+                )}
+                {gpu.forcedByArgs && (
+                  <div className="rounded-xl border border-amber-400/25 bg-amber-400/[0.06] px-3 py-2.5 text-xs text-amber-200/90">
+                    {t('renderForcedByArgs', { ns: 'settings' })}
+                  </div>
+                )}
+                {gpuNeedsRestart && (
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-400/25 bg-amber-400/[0.06] px-3 py-2.5">
+                    <p className="text-xs text-amber-200/90">{t('renderRestart', { ns: 'settings' })}</p>
+                    <button onClick={windowActions.relaunch} className="flex-shrink-0 px-3 py-1.5 rounded-lg accent-gradient text-white text-xs font-semibold">
+                      {t('restartNow', { ns: 'settings' })}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </Card>
+
+          <Card title={t('windowSettings', { ns: 'settings' })} subtitle={t('windowSettingsDesc', { ns: 'settings' })}>
+            <Toggle label={t('customTitleBar', { ns: 'settings' })} desc={t('customTitleBarDesc', { ns: 'settings' })}
+              value={s.customTitleBar ?? true} onChange={v => handleSettingChange('customTitleBar', v)} />
+            {windowFrame.ready && (s.customTitleBar ?? true) !== windowFrame.customFrame && (
+              <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-amber-400/25 bg-amber-400/[0.06] px-3 py-2.5">
+                <p className="text-xs text-amber-200/90">{t('restartRequired', { ns: 'settings' })}</p>
+                <button onClick={windowActions.relaunch}
+                  className="flex-shrink-0 px-3 py-1.5 rounded-lg accent-gradient text-white text-xs font-semibold">
+                  {t('restartNow', { ns: 'settings' })}
+                </button>
+              </div>
+            )}
+          </Card>
+
           <Card title={t('systemIntegrations', { ns: 'settings' })}>
             <Toggle label={t('mprisEnabled', { ns: 'settings' })} desc={t('mprisEnabledDesc', { ns: 'settings' })}
               value={s.mprisEnabled??true} onChange={v => handleSettingChange('mprisEnabled', v)} />
@@ -338,29 +438,50 @@ export default function SettingsView({ musicPaths, library, scanInfo, onAddFolde
 
         {activeTab === 'appearance' && (<>
           <Card title={t('theme', { ns: 'settings' })} subtitle={t('themeDesc', { ns: 'settings' })}>
-            <div className="grid grid-cols-5 gap-3">
+            {/* Każda karta ma data-theme swojego motywu, więc w podglądzie działają
+                zmienne CSS tego motywu (szarości, akcenty, kolor dodatkowy). */}
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
               {THEMES.map(theme => {
                 const active = (s.theme || 'fuchsia') === theme.id;
                 return (
-                  <button key={theme.id} onClick={() => handleSettingChange('theme', theme.id)} title={theme.label}
-                    className={`relative aspect-square rounded-xl border-2 transition-all duration-200 overflow-hidden group ${
-                      active ? 'border-white scale-[1.06]' : 'border-transparent hover:border-zinc-500 hover:scale-[1.03]'
+                  <button key={theme.id} data-theme={theme.id} onClick={() => handleSettingChange('theme', theme.id)}
+                    className={`relative text-left rounded-2xl border p-3 transition-all duration-200 bg-zinc-950 overflow-hidden ${
+                      active ? 'border-accent/70 shadow-[0_0_24px_rgb(var(--accent-rgb)/0.25)]' : 'border-zinc-800 hover:border-zinc-600'
                     }`}
-                    style={{
-                      background: `linear-gradient(135deg, ${theme.from}, ${theme.to})`,
-                      boxShadow: active ? `0 4px 20px ${theme.from}55` : undefined,
-                    }}
                   >
-                    {active && (
-                      <div className="absolute inset-0 flex items-center justify-center bg-black/25">
-                        <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
-                          <path d="M4 10l4 4 8-8" stroke="white" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
-                        </svg>
+                    {/* Miniatura: tło motywu, „sidebar”, pasek i słupki w trzech kolorach */}
+                    <div className="h-16 rounded-xl bg-zinc-900 border border-zinc-800 flex overflow-hidden mb-2.5">
+                      <div className="w-6 bg-zinc-950 border-r border-zinc-800 flex flex-col items-center gap-1 pt-2">
+                        <span className="w-2.5 h-1 rounded-full bg-accent" />
+                        <span className="w-2.5 h-1 rounded-full bg-zinc-700" />
+                        <span className="w-2.5 h-1 rounded-full bg-zinc-700" />
                       </div>
-                    )}
-                    <div className="absolute bottom-0 left-0 right-0 py-1 bg-black/40 text-white text-[10px] font-medium text-center opacity-0 group-hover:opacity-100 transition-opacity">
-                      {theme.label}
+                      <div className="flex-1 flex flex-col justify-end p-1.5 gap-1">
+                        <div className="flex items-end gap-[3px] h-8">
+                          {[0.45, 0.8, 0.6, 1, 0.7, 0.4, 0.85, 0.55, 0.3].map((hgt, i) => (
+                            <span key={i} className={`flex-1 rounded-sm ${hgt > 0.82 ? 'bg-accent-3' : i < 4 ? 'bg-accent' : 'bg-accent-2'}`}
+                              style={{ height: `${hgt * 100}%`, opacity: 0.45 + hgt * 0.55 }} />
+                          ))}
+                        </div>
+                        <div className="h-1 rounded-full bg-zinc-800 overflow-hidden"><div className="h-full w-3/5 accent-progress" /></div>
+                      </div>
                     </div>
+                    {/* Nazwa z kropkami kolorów w jednym wierszu, opis pod spodem na pełną
+                        szerokość karty i bez ucinania (wcześniej dłuższe opisy znikały). */}
+                    <div className="flex items-center justify-between gap-2">
+                      <p className={`text-sm font-semibold ${active ? 'accent-text' : 'text-zinc-200'}`}>{t(`themes.${theme.id}.name`, { ns: 'settings', defaultValue: theme.label })}</p>
+                      <div className="flex -space-x-1 flex-shrink-0">
+                        <span className="w-3.5 h-3.5 rounded-full bg-accent ring-2 ring-zinc-950" />
+                        <span className="w-3.5 h-3.5 rounded-full bg-accent-2 ring-2 ring-zinc-950" />
+                        <span className="w-3.5 h-3.5 rounded-full bg-accent-3 ring-2 ring-zinc-950" />
+                      </div>
+                    </div>
+                    <p className="mt-1 text-[11px] leading-snug text-zinc-500 min-h-[2.1em]">{t(`themes.${theme.id}.desc`, { ns: 'settings', defaultValue: '' })}</p>
+                    {active && (
+                      <span className="absolute top-2 right-2 w-5 h-5 rounded-full accent-gradient flex items-center justify-center shadow">
+                        <svg width="11" height="11" viewBox="0 0 20 20" fill="none"><path d="M4 10l4 4 8-8" stroke="white" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -368,6 +489,8 @@ export default function SettingsView({ musicPaths, library, scanInfo, onAddFolde
           </Card>
 
           <Card title={t('interface', { ns: 'settings' })}>
+            <Toggle label={t('neutralText', { ns: 'settings' })} desc={t('neutralTextDesc', { ns: 'settings' })}
+              value={s.neutralText ?? false} onChange={v => handleSettingChange('neutralText', v)} />
             <Toggle label={t('transitionAnimations', { ns: 'settings' })} desc={t('transitionAnimationsDesc', { ns: 'settings' })}
               value={s.animationsEnabled??true} onChange={v => handleSettingChange('animationsEnabled', v)} />
             <Toggle label={t('audioVisualizer', { ns: 'settings' })} desc={t('audioVisualizerDesc', { ns: 'settings' })}
@@ -383,7 +506,28 @@ export default function SettingsView({ musicPaths, library, scanInfo, onAddFolde
               value={s.showVisualizerBackdrop??true} onChange={v => handleSettingChange('showVisualizerBackdrop', v)}
               disabled={!s.showVisualizer || !s.showAlbumColors}
               disabledReason={!s.showVisualizer ? t('requiresVisualizer', { ns: 'settings' }) : t('requiresAlbumColors', { ns: 'settings' })} />
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <Toggle label={t('idleHideUi', { ns: 'settings' })} desc={t('idleHideUiDesc', { ns: 'settings' })}
+              value={s.idleHideUi ?? true} onChange={v => handleSettingChange('idleHideUi', v)} />
+            {(s.idleHideUi ?? true) && (() => {
+              const sec = Math.min(30, Math.max(1, Number(s.idleHideSeconds) || 5));
+              const pct = ((sec - 1) / 29) * 100;
+              return (
+                <div className="py-3" style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
+                  <div className="flex items-center justify-between">
+                    <p className="text-sm font-medium text-zinc-300">{t('idleHideDelay', { ns: 'settings' })}</p>
+                    <span className="text-sm font-semibold accent-text tabular-nums">{sec} s</span>
+                  </div>
+                  <input
+                    type="range" min={1} max={30} step={1} value={sec}
+                    onChange={e => handleSettingChange('idleHideSeconds', Number(e.target.value))}
+                    className="w-full mt-2.5 h-1.5 rounded-full appearance-none cursor-pointer"
+                    style={{ background: `linear-gradient(to right, var(--accent-from) 0%, var(--accent-to) ${pct}%, rgb(var(--n-700)) ${pct}%)` }}
+                  />
+                  <div className="flex justify-between text-[10px] text-zinc-600 mt-1 tabular-nums"><span>1 s</span><span>30 s</span></div>
+                </div>
+              );
+            })()}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
               {VISUALIZER_MODES.map(mode => {
                 const active = (s.visualizerMode || 'nebula') === mode.id;
                 return (
@@ -406,6 +550,10 @@ export default function SettingsView({ musicPaths, library, scanInfo, onAddFolde
                             ? 'radial-gradient(circle, transparent 28%, var(--accent-from) 30%, transparent 34%, var(--accent-to) 48%, transparent 52%)'
                             : mode.id === 'aurora'
                             ? 'linear-gradient(135deg, transparent, var(--accent-from), var(--accent-to), transparent)'
+                            : mode.id === 'orbit'
+                            ? 'radial-gradient(circle, #d6a86c 0 26%, transparent 28% 34%, var(--accent-from) 36% 42%, transparent 44%), linear-gradient(90deg, var(--accent-from), var(--accent-to))'
+                            : mode.id === 'horizon'
+                            ? 'radial-gradient(circle at 50% 70%, #ffd98a 0 18%, transparent 20%), repeating-linear-gradient(0deg, var(--accent-from) 0 1px, transparent 1px 4px) bottom / 100% 40% no-repeat, linear-gradient(180deg, var(--accent-to), var(--accent-from))'
                             : 'radial-gradient(circle, var(--accent-from), var(--accent-to), transparent)',
                         }}
                       />

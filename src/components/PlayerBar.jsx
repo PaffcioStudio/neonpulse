@@ -5,9 +5,10 @@ import { Play, Pause, SkipBack, SkipForward, Repeat, Repeat1, Shuffle,
 import { formatTime, formatTimeRemaining, getCoverSrc, COVER_PLACEHOLDER } from '../utils';
 import { REPEAT_MODES } from '../hooks/usePlayer';
 import HeartButton from './HeartButton';
+import { useProgress } from '../hooks/progressStore';
 
 export default function PlayerBar({
-  currentSong, isPlaying, progress, volume, isMuted, repeatMode, isShuffle,
+  currentSong, isPlaying, volume, isMuted, repeatMode, isShuffle,
   queue, setIsMuted, setVolume, setIsShuffle, cycleRepeat,
   handlePlayPause, handleNext, handlePrev, seekTo, handleVolumeScroll,
   onToggleFavorite, onShowQueue, isQueueOpen, onGoHome, onGoAlbum, onGoArtist, displayList,
@@ -18,6 +19,7 @@ export default function PlayerBar({
 }) {
   const { t } = useTranslation(['common', 'player', 'radio']);
   const [showRemaining, setShowRemaining] = useState(false);
+  const progress = useProgress();
   const volumeWrapRef = useRef(null);
   const progressPct = currentSong?.duration ? (progress / currentSong.duration) * 100 : 0;
   const RepeatIcon = repeatMode === REPEAT_MODES.ONE ? Repeat1 : Repeat;
@@ -137,12 +139,11 @@ export default function PlayerBar({
           <div className="flex items-center gap-5">
             <button
               onClick={() => radio.toggle(radio.currentStation)}
-              className="w-11 h-11 rounded-full flex items-center justify-center hover:scale-105 active:scale-95 transition-transform shadow-lg accent-glow-bg"
-              style={{ background: 'linear-gradient(135deg, var(--accent-from), var(--accent-to))' }}
+              className="w-11 h-11 rounded-full flex items-center justify-center hover:scale-105 active:scale-95 transition-transform shadow-lg accent-glow-bg accent-gradient"
             >
               {radio.isLoading
                 ? <Loader2 size={18} className="animate-spin text-white" />
-                : <Square size={16} fill="white" className="text-white" />}
+                : <Square size={16} fill="currentColor" className="text-white" />}
             </button>
             <span className="text-[11px] text-zinc-600 uppercase tracking-wide">{t('liveNow', { ns: 'radio' })}</span>
           </div>
@@ -159,12 +160,11 @@ export default function PlayerBar({
               {/* Przycisk play/pause z motywem */}
               <button
                 onClick={() => handlePlayPause(displayList)}
-                className="w-11 h-11 rounded-full flex items-center justify-center hover:scale-105 active:scale-95 transition-transform shadow-lg accent-glow-bg"
-                style={{ background: 'linear-gradient(135deg, var(--accent-from), var(--accent-to))' }}
+                className="w-11 h-11 rounded-full flex items-center justify-center hover:scale-105 active:scale-95 transition-transform shadow-lg accent-glow-bg accent-gradient"
               >
                 {isPlaying
-                  ? <Pause size={20} fill="white" className="text-white" />
-                  : <Play  size={20} fill="white" className="text-white ml-0.5" />}
+                  ? <Pause size={20} fill="currentColor" className="text-white" />
+                  : <Play  size={20} fill="currentColor" className="text-white ml-0.5" />}
               </button>
               <button onClick={handleNext} className="text-zinc-400 hover:text-white hover:scale-110 transition-all">
                 <SkipForward size={22} />

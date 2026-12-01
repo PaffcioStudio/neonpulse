@@ -95,5 +95,13 @@
     "electronic": "Electronic",
     "classical": "Classical"
   },
-  "cannotPlayTrack": "Nie można odtworzyć: {{name}}"
+  "cannotPlayTrack": "Nie można odtworzyć: {{name}}",
+  "queueUpcoming": "następne: {{count}}",
+  "queuePlayed": "Odtworzone ({{count}})",
+  "queueNowPlaying": "Teraz gra",
+  "queueNextUp": "Następne w kolejce",
+  "queueLater": "Dalej z listy",
+  "queueLaterShuffled": "Dalej z listy (losowo)",
+  "queueClear": "Wyczyść",
+  "queueNothingNext": "Po tym utworze nic więcej nie zagra."
 }

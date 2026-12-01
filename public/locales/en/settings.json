@@ -53,7 +53,7 @@
   "mprisEnabled": "MPRIS Integration (Linux)",
   "mprisEnabledDesc": "Control from media keys, system panel and KDE Connect",
   "theme": "Theme",
-  "themeDesc": "Changes accent color throughout the interface - instantly",
+  "themeDesc": "Changes the colors of the whole interface and all visualizations",
   "interface": "Interface",
   "transitionAnimations": "Transition animations",
   "transitionAnimationsDesc": "Smooth slides when changing tabs and views",
@@ -75,7 +75,11 @@
     "tunnel": "Tunnel",
     "tunnelDesc": "Geometric bass rings",
     "aurora": "Aurora",
-    "auroraDesc": "Smooth mid-range waves"
+    "auroraDesc": "Smooth mid-range waves",
+    "orbit": "Orbit",
+    "orbitDesc": "Progress ring, lightning wave and bass bars",
+    "horizon": "Horizon",
+    "horizonDesc": "Synthwave: sun, spectrum mountains and grid"
   },
   "playerBarButtons": "Player Bar - Buttons",
   "playerBarButtonsDesc": "Show or hide buttons visible next to volume slider",
@@ -145,5 +149,63 @@
   "webAudioDesc": "Visualization and EQ",
   "mprisDesc": "Linux Integration",
   "lucideDesc": "Icons",
-  "nodejsDesc": "Runtime Environment"
+  "nodejsDesc": "Runtime Environment",
+  "windowSettings": "Window",
+  "windowSettingsDesc": "Application window frame style",
+  "customTitleBar": "Custom title bar",
+  "customTitleBarDesc": "Window buttons in the app top bar instead of the system frame",
+  "restartRequired": "The window frame change takes effect after a restart.",
+  "restartNow": "Restart now",
+  "idleHideUi": "Hide interface when idle",
+  "idleHideUiDesc": "On the Now Playing screen, smoothly hides the sidebar, top bar and controls, leaving only the visualization. Moving the mouse or pressing a key brings it back.",
+  "idleHideDelay": "Idle time",
+  "themes": {
+    "fuchsia": {
+      "name": "Fuchsia",
+      "desc": "Neon night: violet, indigo and cyan"
+    },
+    "cyan": {
+      "name": "Ocean",
+      "desc": "Cool navy, sky blue and violet"
+    },
+    "green": {
+      "name": "Neon",
+      "desc": "Digital green with a yellow spark"
+    },
+    "orange": {
+      "name": "Amber",
+      "desc": "Warm sunset: orange and red"
+    },
+    "rose": {
+      "name": "Rose",
+      "desc": "Pink and raspberry with a gold accent"
+    },
+    "retro": {
+      "name": "Retro",
+      "desc": "Turn-of-the-century players: graphite and green LCD"
+    }
+  },
+  "neutralText": "Readable neutral text",
+  "neutralTextDesc": "Descriptions and secondary text in a lighter plain gray instead of the theme tint. Backgrounds and accents stay the same.",
+  "fillMissing": "Fill in data from files",
+  "fillMissingDesc": "Re-read tags without overwriting your changes",
+  "fillMissingButton": "Fill in",
+  "fillMissingInfo": "Reads the tags of all tracks and only fills gaps in the library: duration (when zero or wrong), genre, year, artist, album, artwork, ReplayGain and lyrics. Nothing already filled is overwritten, including tag editor changes and artwork downloaded from the internet.",
+  "fillMissingDone": "Filled in data for {{updated}} of {{checked}} tracks",
+  "fillMissingNothing": "Checked {{checked}} tracks, nothing needed filling in",
+  "fillMissingError": "Could not fill in data from files",
+  "advanced": "Advanced",
+  "advancedDesc": "Settings for experienced users",
+  "renderMode": "Rendering",
+  "renderModeDesc": "The graphics card takes load off the processor and makes visualizations and scrolling smoother.",
+  "renderMode_auto": "Automatic",
+  "renderMode_autoDesc": "GPU, switching to CPU by itself if the graphics card fails",
+  "renderMode_gpu": "Always GPU",
+  "renderMode_gpuDesc": "No automatic switching",
+  "renderMode_cpu": "Always CPU",
+  "renderMode_cpuDesc": "Software rendering, the safest option",
+  "renderActive": "Currently",
+  "renderFellBack": "The safety switch moved rendering to CPU: {{reason}}. Choose \"Automatic\" or \"Always GPU\" to try again.",
+  "renderForcedByArgs": "GPU is disabled by the --disable-gpu flag in the launch command (e.g. an older /usr/local/bin/neonpulse shortcut). Reinstall the package to remove it.",
+  "renderRestart": "The rendering change takes effect after a restart."
 }

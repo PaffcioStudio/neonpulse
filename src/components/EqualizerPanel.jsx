@@ -114,7 +114,7 @@ function EqBand({ gain, index, onChange }) {
               ? 'linear-gradient(135deg, var(--accent-from), var(--accent-to))'
               : isNeg
               ? '#6366f1'
-              : '#52525b',
+              : 'rgb(var(--n-600))',
             boxShadow: isPos
               ? '0 0 8px var(--accent-glow)'
               : isNeg

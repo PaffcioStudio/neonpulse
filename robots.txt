@@ -24,4 +24,19 @@ User-agent: Applebot-Extended
 User-agent: YouBot
 User-agent: ImagesiftBot
 User-agent: Kangaroo Bot
+User-agent: Claude-User
+User-agent: Claude-SearchBot
+User-agent: Perplexity-User
+User-agent: cohere-training-data-crawler
+User-agent: AI2Bot
+User-agent: Ai2Bot-Dolma
+User-agent: Google-CloudVertexBot
+User-agent: DuckAssistBot
+User-agent: MistralAI-User
+User-agent: Timpibot
+User-agent: PanguBot
+User-agent: img2dataset
+User-agent: FirecrawlAgent
+User-agent: Scrapy
+User-agent: webzio-extended
 Disallow: /

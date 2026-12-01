@@ -1,4 +1,4 @@
-// === ELECTRON MAIN – NeonPulse Player v3.4 ===
+// === ELECTRON MAIN – NeonPulse Player ===
 
 // Wyłącz sandbox jako pierwsze - musi być przed jakąkolwiek inicjalizacją
 process.env.ELECTRON_NO_SANDBOX = '1';
@@ -10,9 +10,99 @@ process.env.LIBVA_DRIVER_NAME = process.env.LIBVA_DRIVER_NAME || 'dummy';
 // Jedyne niezawodne rozwiązanie: ustaw je przez argv zanim Node załaduje moduły
 const { app } = require('electron');
 
-// Wymuś disable-gpu jako pierwsze - zanim cokolwiek innego
-app.commandLine.appendSwitch('disable-gpu');
-app.commandLine.appendSwitch('disable-software-rasterizer');
+// ─── Jeden katalog danych: ~/.neonpulse ──────────────────────
+// Biblioteka, okładki i stacje od dawna są w ~/.neonpulse (server.js). Dane
+// Electrona (ustawienia okna, localStorage z ustawieniami i kolejką, cache)
+// lądowały w ~/.config/NeonPulse Player (.deb) albo ~/.config/NeonPulse (dev).
+// Teraz wszystko trafia do ~/.neonpulse/app. Musi to być ustawione przed
+// requestSingleInstanceLock() i przed gotowością aplikacji.
+(function setupUserData() {
+  const fs = require('fs');
+  const path = require('path');
+  const os = require('os');
+  const dataDir = process.env.NEONPULSE_DATA ||
+    (process.platform === 'win32'
+      ? path.join(process.env.APPDATA || os.homedir(), 'neonpulse')
+      : process.platform === 'darwin'
+        ? path.join(os.homedir(), 'Library', 'Application Support', 'neonpulse')
+        : path.join(os.homedir(), '.neonpulse'));
+  const userData = path.join(dataDir, 'app');
+
+  // Jednorazowa migracja: kopiujemy (nie przenosimy) stary katalog, więc
+  // w razie problemu stare dane zostają nietknięte. Pierwszeństwo ma wersja
+  // z .deb, bo w niej są codzienne ustawienia.
+  if (!fs.existsSync(userData)) {
+    const configHome = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+    const candidates = ['NeonPulse Player', 'NeonPulse', 'neonpulse-player']
+      .map(n => path.join(configHome, n))
+      .filter(d => fs.existsSync(path.join(d, 'Local Storage')) || fs.existsSync(path.join(d, 'app-settings.json')));
+    // Cache i pliki blokad Chromium odtworzą się same; nie kopiujemy ich.
+    const SKIP = new Set(['Cache', 'Code Cache', 'GPUCache', 'DawnCache', 'DawnGraphiteCache', 'DawnWebGPUCache',
+      'Crashpad', 'Dictionaries', 'blob_storage', 'SingletonLock', 'SingletonSocket', 'SingletonCookie',
+      'DevToolsActivePort', 'lockfile']);
+    try {
+      fs.mkdirSync(dataDir, { recursive: true });
+      if (candidates.length) {
+        const src = candidates[0];
+        const tmp = userData + '.migrating';
+        fs.rmSync(tmp, { recursive: true, force: true });
+        fs.cpSync(src, tmp, {
+          recursive: true,
+          dereference: false,
+          filter: (from) => !SKIP.has(path.basename(from)) || path.dirname(from) !== src,
+        });
+        // Atomowo: dopiero kompletna kopia staje się katalogiem danych
+        fs.renameSync(tmp, userData);
+        fs.writeFileSync(path.join(userData, 'MIGRATED_FROM.txt'),
+          `Dane skopiowane z: ${src}\nData: ${new Date().toISOString()}\nStary katalog można usunąć po sprawdzeniu, że ustawienia działają.\n`);
+        console.log(`[DATA] Migracja danych aplikacji: ${src} -> ${userData}`);
+      }
+    } catch (e) {
+      console.error('[DATA] Migracja nie powiodła się, start z czystymi ustawieniami:', e.message);
+    }
+  }
+
+  fs.mkdirSync(userData, { recursive: true });
+  app.setPath('userData', userData);
+  app.setPath('sessionData', userData);
+  app.setPath('crashDumps', path.join(userData, 'Crashpad'));
+})();
+
+// ─── Renderowanie: GPU albo CPU z bezpiecznikiem ─────────────
+// Tryby (Ustawienia → Ogólne → Zaawansowane):
+//   auto – GPU, ale gdy proces GPU się wysypie albo poprzedni start z GPU nie
+//          dobiegł końca, aplikacja sama przechodzi na CPU i to zapamiętuje,
+//   gpu  – zawsze GPU (bez automatycznego przełączania),
+//   cpu  – zawsze renderowanie programowe (dawne --disable-gpu).
+// Stan w ~/.neonpulse/app/gpu-state.json. Flagi muszą być ustawione przed ready.
+const GPU_STATE_FILE = require('path').join(app.getPath('userData'), 'gpu-state.json');
+const gpuState = (() => {
+  const def = { mode: 'auto', autoDisabled: false, reason: '', pendingStart: false, fellBackAt: 0 };
+  try { return { ...def, ...JSON.parse(require('fs').readFileSync(GPU_STATE_FILE, 'utf8')) }; } catch { return def; }
+})();
+function saveGpuState() {
+  try { require('fs').writeFileSync(GPU_STATE_FILE, JSON.stringify(gpuState, null, 2)); } catch (e) { console.warn('[GPU] Nie zapisano stanu:', e.message); }
+}
+// Bezpiecznik startowy: flaga pendingStart jest ustawiana przed startem z GPU
+// i kasowana, gdy okno działa stabilnie kilka sekund. Jeśli przy kolejnym
+// starcie nadal jest ustawiona, poprzedni start z GPU się nie udał (zawieszenie,
+// czarne okno zamknięte przez użytkownika, awaria całego procesu).
+if (gpuState.mode === 'auto' && !gpuState.autoDisabled && gpuState.pendingStart) {
+  gpuState.autoDisabled = true;
+  gpuState.reason = 'poprzedni start z GPU nie zakończył się poprawnie';
+  gpuState.fellBackAt = Date.now();
+}
+const useGpu = gpuState.mode === 'gpu' || (gpuState.mode === 'auto' && !gpuState.autoDisabled);
+if (useGpu) {
+  gpuState.pendingStart = gpuState.mode === 'auto';
+} else {
+  gpuState.pendingStart = false;
+  app.commandLine.appendSwitch('disable-gpu');
+  app.commandLine.appendSwitch('disable-software-rasterizer');
+}
+saveGpuState();
+console.log(`[GPU] Tryb: ${gpuState.mode}, renderowanie: ${useGpu ? 'GPU' : 'CPU'}${gpuState.autoDisabled ? ` (bezpiecznik: ${gpuState.reason})` : ''}`);
+
 app.commandLine.appendSwitch('no-sandbox');
 app.commandLine.appendSwitch('disable-gpu-sandbox');
 app.commandLine.appendSwitch('disable-dev-shm-usage');
@@ -30,8 +120,30 @@ if (isWayland) {
   app.commandLine.appendSwitch('ozone-platform', 'x11');
 }
 
-const { BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, globalShortcut, shell } = require('electron');
+const { BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, globalShortcut, shell, session } = require('electron');
 const path = require('path');
+const crypto = require('crypto');
+
+// ─── Pojedyncza instancja ─────────────────────────────────────
+// Druga kopia nie wystartuje poprawnie (port 3001, nazwa MPRIS), więc zamiast
+// tego pokazujemy okno już działającej instancji.
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+  process.exit(0);
+}
+app.on('second-instance', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
+
+// ─── Token lokalnego API ──────────────────────────────────────
+// Losowany przy każdym starcie, przekazywany serwerowi (ten sam proces) przez
+// env i doklejany tylko do zapytań z okna aplikacji. Patrz server.js.
+const API_TOKEN = crypto.randomBytes(24).toString('hex');
+process.env.NEONPULSE_API_TOKEN = API_TOKEN;
 const os   = require('os');
 const fs   = require('fs');
 const { pathToFileURL } = require('url');
@@ -92,7 +204,7 @@ async function startServer() {
     await new Promise((resolve, reject) => {
       let attempts = 0;
       const check = () => {
-        const req = http.request({ hostname: '127.0.0.1', port: 3001, path: '/api/library', method: 'GET' }, (res) => {
+        const req = http.request({ hostname: '127.0.0.1', port: 3001, path: '/api/version', method: 'GET', headers: { 'X-NeonPulse-Token': API_TOKEN } }, (res) => {
           res.resume();
           resolve();
         });
@@ -112,7 +224,9 @@ async function startServer() {
 }
 
 app.on('will-quit', () => {
-  try { globalShortcut.unregisterAll(); } catch {}
+  // Tylko gdy faktycznie coś zarejestrowano: na Waylandzie każde odwołanie do
+  // globalShortcut może zaczepić portal systemowy (błędy D-Bus przy zamykaniu).
+  if (mediaShortcutsRegistered) { try { globalShortcut.unregisterAll(); } catch {} }
 });
 
 // ─── Globalna ochrona przed EPIPE z dbus-next / mpris-service ─
@@ -163,7 +277,11 @@ let appSettings = {
   startMinimized: false,
   showTrayControls: true,
   mprisEnabled: true,
+  // Własna belka okna (frameless). Zmiana działa po restarcie aplikacji,
+  // bo ramki nie da się przełączyć w istniejącym BrowserWindow.
+  customTitleBar: true,
 };
+let windowUsesCustomFrame = true; // stan faktycznie użyty przy tworzeniu okna
 
 function appSettingsPath() {
   return path.join(app.getPath('userData'), 'app-settings.json');
@@ -261,29 +379,43 @@ ipcMain.on('set-tray-translations', (event, translations) => {
   updateTrayMenu(true);
 });
 
+// Ikony pozycji menu (resources/icons/tray, generowane przez
+// scripts/tray-icons-gen). createFromPath sam dobiera wariant @2x.
+const trayIconCache = {};
+function trayIcon(name) {
+  if (name in trayIconCache) return trayIconCache[name];
+  const base = app.isPackaged
+    ? path.join(process.resourcesPath, 'icons', 'tray')
+    : path.join(__dirname, 'resources', 'icons', 'tray');
+  let img;
+  try { img = nativeImage.createFromPath(path.join(base, `${name}.png`)); } catch {}
+  trayIconCache[name] = img && !img.isEmpty() ? img : undefined;
+  return trayIconCache[name];
+}
+
 function buildTrayMenu(showControls) {
   const template = [];
 
   if (currentPlayerState.title) {
-    template.push({ label: currentPlayerState.title, enabled: false });
-    if (currentPlayerState.artist) template.push({ label: currentPlayerState.artist, enabled: false });
+    template.push({ label: currentPlayerState.title, enabled: false, icon: trayIcon('music') });
+    if (currentPlayerState.artist) template.push({ label: currentPlayerState.artist, enabled: false, icon: trayIcon('artist') });
     template.push({ type: 'separator' });
   }
 
   if (showControls) {
     const playLabel = currentPlayerState.isPlaying ? trayTranslations.pause : trayTranslations.play;
     template.push(
-      { label: playLabel,   click: () => sendCmd('playpause') },
-      { label: trayTranslations.previous, click: () => sendCmd('previous')  },
-      { label: trayTranslations.next,     click: () => sendCmd('next')      },
+      { label: playLabel,   icon: trayIcon(currentPlayerState.isPlaying ? 'pause' : 'play'), click: () => sendCmd('playpause') },
+      { label: trayTranslations.previous, icon: trayIcon('previous'), click: () => sendCmd('previous')  },
+      { label: trayTranslations.next,     icon: trayIcon('next'),     click: () => sendCmd('next')      },
       { type: 'separator' }
     );
   }
 
   template.push(
-    { label: trayTranslations.showHide, click: () => toggleWindow() },
+    { label: trayTranslations.showHide, icon: trayIcon('window'), click: () => toggleWindow() },
     { type: 'separator' },
-    { label: trayTranslations.quit, click: () => { app.isQuitting = true; app.quit(); } }
+    { label: trayTranslations.quit, icon: trayIcon('quit'), click: () => { app.isQuitting = true; app.quit(); } }
   );
 
   return Menu.buildFromTemplate(template);
@@ -313,6 +445,18 @@ function registerMediaShortcuts() {
   });
 }
 
+// Klawisze multimedialne przez globalShortcut tylko jako zapas: gdy MPRIS nie
+// działa i sesja to X11. Przy aktywnym MPRIS środowisko (KDE/GNOME) samo
+// przekazuje klawisze do odtwarzacza, a podwójna obsługa potrafiła np. dwa razy
+// przełączyć play/pauza. Na Waylandzie Electron 45 rejestruje skróty przez
+// portal systemowy, który przy każdym starcie pokazywał okno z prośbą o zgodę.
+let mediaShortcutsRegistered = false;
+function updateMediaShortcuts() {
+  const want = !isWayland && !mprisAvailable;
+  if (want && !mediaShortcutsRegistered) { registerMediaShortcuts(); mediaShortcutsRegistered = true; }
+  else if (!want && mediaShortcutsRegistered) { unregisterMediaShortcuts(); mediaShortcutsRegistered = false; }
+}
+
 function unregisterMediaShortcuts() {
   Object.keys(mediaKeys).forEach(key => {
     try { globalShortcut.unregister(key); } catch {}
@@ -330,6 +474,7 @@ function createWindow() {
   } catch {}
 
   const isDev = !app.isPackaged;
+  windowUsesCustomFrame = appSettings.customTitleBar !== false;
 
   mainWindow = new BrowserWindow({
     width:  1366, height: 900,
@@ -337,6 +482,7 @@ function createWindow() {
     title: 'NeonPulse Player',
     backgroundColor: '#000000',
     autoHideMenuBar: true,
+    frame: !windowUsesCustomFrame,
     icon: windowIcon,
     // Nie pokazuj okna dopóki strona się nie załaduje – eliminuje biały ekran
     show: false,
@@ -349,8 +495,10 @@ function createWindow() {
   });
 
   // ─── Logi z procesu renderera ────────────────────────────────
-  mainWindow.webContents.on('console-message', (_, level, message, line, sourceId) => {
-    const lvl = ['verbose', 'info', 'warn', 'error'][level] || 'info';
+  // Electron 35+: jeden argument z obiektem szczegółów (argumenty pozycyjne są przestarzałe).
+  mainWindow.webContents.on('console-message', (details) => {
+    const { message, lineNumber: line, sourceId } = details;
+    const lvl = typeof details.level === 'string' ? details.level : (['verbose', 'info', 'warn', 'error'][details.level] || 'info');
     console.log(`[RENDERER:${lvl.toUpperCase()}] ${message} (${sourceId}:${line})`);
   });
 
@@ -368,8 +516,30 @@ function createWindow() {
     console.log('[WINDOW] Ładowanie strony...');
   });
 
+  // Na Waylandzie ukryte okno często nie rysuje klatki, więc 'ready-to-show'
+  // odpalało dopiero po awaryjnym zegarze 5 s (stąd długi start wersji .deb).
+  // Pokazujemy okno od razu po załadowaniu strony; czarne backgroundColor
+  // zapobiega białemu mignięciu.
+  const showWhenLoaded = () => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible() && !appSettings.startMinimized) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  };
   mainWindow.webContents.on('did-finish-load', () => {
     console.log('[WINDOW] Strona załadowana.');
+    showWhenLoaded();
+    gpuPageLoaded = true;
+    // Bezpiecznik GPU: po kilku sekundach stabilnej pracy start uznajemy za udany.
+    if (useGpu && gpuState.pendingStart) {
+      setTimeout(() => {
+        if (gpuState.pendingStart && !gpuCrashed) {
+          gpuState.pendingStart = false;
+          saveGpuState();
+          console.log('[GPU] Start z GPU potwierdzony.');
+        }
+      }, 8000);
+    }
   });
 
   mainWindow.webContents.on('dom-ready', () => {
@@ -382,13 +552,10 @@ function createWindow() {
   });
 
   // ready-to-show jest bardziej niezawodne niż dom-ready dla pokazania okna
-  // szczególnie na Wayland + disable-gpu gdzie renderowanie jest opóźnione
+  // szczególnie na Wayland, gdzie renderowanie ukrytego okna bywa opóźnione
   mainWindow.once('ready-to-show', () => {
-    console.log('[WINDOW] ready-to-show – pokazuję okno.');
-    if (!appSettings.startMinimized) {
-      mainWindow.show();
-      mainWindow.focus();
-    }
+    console.log('[WINDOW] ready-to-show.');
+    showWhenLoaded();
   });
 
   // Fallback: jeśli ready-to-show nie odpali w 5s (bug Wayland), pokaż okno na siłę
@@ -398,10 +565,6 @@ function createWindow() {
       mainWindow.show();
     }
   }, 5000);
-
-  mainWindow.webContents.on('crashed', (_, killed) => {
-    console.error(`[WINDOW] Renderer CRASHED! killed=${killed}`);
-  });
 
   mainWindow.webContents.on('unresponsive', () => {
     console.error('[WINDOW] Renderer nie odpowiada!');
@@ -415,12 +578,25 @@ function createWindow() {
     console.log('[WINDOW] Tryb dev – ładuję http://localhost:5173');
     mainWindow.loadURL('http://localhost:5173');
   } else {
-    console.log('[WINDOW] Tryb produkcyjny – ładuję dist/index.html za 1.5s');
-    // Odczekaj chwilę na start serwera Express przed załadowaniem UI
-    setTimeout(() => {
-      mainWindow.loadFile(path.join(__dirname, 'dist/index.html'));
-    }, 1500);
+    // Serwer jest już gotowy (startServer czeka na jego odpowiedź),
+    // więc dawne sztywne opóźnienie 1,5 s nie było potrzebne.
+    console.log('[WINDOW] Tryb produkcyjny – ładuję dist/index.html');
+    mainWindow.loadFile(path.join(__dirname, 'dist/index.html'));
   }
+
+  // Skróty lokalne dla okna (zamiast globalShortcut, który przechwytywał
+  // Ctrl+Shift+I i F5 w całym systemie, także w innych programach).
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const key = (input.key || '').toLowerCase();
+    if (input.control && input.shift && key === 'i') {
+      event.preventDefault();
+      mainWindow.webContents.toggleDevTools();
+    } else if (isDev && key === 'f5') {
+      event.preventDefault();
+      mainWindow.webContents.reload();
+    }
+  });
 
   mainWindow.on('close', (e) => {
     clearTimeout(showFallback);
@@ -431,6 +607,13 @@ function createWindow() {
       mainWindow.webContents.send('app:before-quit');
     }
   });
+  const sendWindowState = () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('win:state', { maximized: mainWindow.isMaximized(), fullscreen: mainWindow.isFullScreen() });
+    }
+  };
+  ['maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen', 'restore'].forEach(ev => mainWindow.on(ev, sendWindowState));
+
   mainWindow.on('closed', () => { mainWindow = null; });
 }
 
@@ -462,6 +645,62 @@ function createTray() {
     if (mainWindow) mainWindow.webContents.send('player:volume-delta', d);
   });
 }
+
+// ─── GPU: awaria procesu GPU w trybie auto -> przejście na CPU ─
+let gpuCrashed = false;
+let gpuPageLoaded = false;
+// Normalne zamknięcie po załadowaniu strony to udany start z GPU, nawet jeśli
+// trwał krócej niż okres potwierdzenia. Za nieudany uznajemy tylko zawieszenie
+// przed załadowaniem strony, zabicie procesu albo awarię GPU.
+app.on('will-quit', () => {
+  if (gpuState.pendingStart && gpuPageLoaded && !gpuCrashed) {
+    gpuState.pendingStart = false;
+    saveGpuState();
+  }
+});
+app.on('child-process-gone', (_e, details) => {
+  if (details.type !== 'GPU') return;
+  if (app.isQuitting || ['clean-exit', 'killed'].includes(details.reason)) return;
+  gpuCrashed = true;
+  console.error(`[GPU] Proces GPU zakończył się: ${details.reason} (kod ${details.exitCode})`);
+  if (gpuState.mode !== 'auto' || !useGpu) return;
+  gpuState.autoDisabled = true;
+  gpuState.pendingStart = false;
+  gpuState.reason = `awaria procesu GPU (${details.reason})`;
+  gpuState.fellBackAt = Date.now();
+  saveGpuState();
+  console.warn('[GPU] Bezpiecznik: ponowne uruchomienie w trybie CPU.');
+  app.relaunch();
+  app.isQuitting = true;
+  app.exit(0);
+});
+
+ipcMain.handle('gpu:get', () => {
+  let status = {};
+  try { status = app.getGPUFeatureStatus(); } catch {}
+  // Faktyczny stan z Chromium: flaga --disable-gpu podana przy uruchomieniu
+  // (np. stary wrapper) wyłącza GPU niezależnie od ustawienia.
+  const compositing = status.gpu_compositing || '';
+  return {
+    mode: gpuState.mode,
+    active: compositing.startsWith('enabled') ? 'gpu' : 'cpu',
+    forcedByArgs: process.argv.includes('--disable-gpu'),
+    compositing,
+    autoDisabled: gpuState.autoDisabled,
+    reason: gpuState.reason,
+    fellBackAt: gpuState.fellBackAt,
+  };
+});
+ipcMain.handle('gpu:set-mode', (_e, mode) => {
+  if (!['auto', 'gpu', 'cpu'].includes(mode)) return false;
+  gpuState.mode = mode;
+  // Ręczny wybór (także ponowne „auto”) daje GPU kolejną szansę.
+  gpuState.autoDisabled = false;
+  gpuState.reason = '';
+  gpuState.pendingStart = false;
+  saveGpuState();
+  return true;
+});
 
 // ─── IPC ──────────────────────────────────────────────────────
 ipcMain.on('player:position', (_, posUs) => {
@@ -526,15 +765,40 @@ ipcMain.on('app:settings', (_, s) => {
         try { mprisPlayer._bus.disconnect(); } catch {}
         mprisPlayer = null;
       }
-      unregisterMediaShortcuts();
+      updateMediaShortcuts();
     } else {
-      tryInitMPRIS();
-      registerMediaShortcuts();
+      tryInitMPRIS().finally(updateMediaShortcuts);
     }
   }
 });
 
 ipcMain.handle('get-platform', () => ({ platform: process.platform, isWayland }));
+
+// ─── Własna belka okna ────────────────────────────────────────
+ipcMain.handle('win:get-state', () => ({
+  customFrame: windowUsesCustomFrame,
+  maximized: !!mainWindow?.isMaximized(),
+  fullscreen: !!mainWindow?.isFullScreen(),
+}));
+ipcMain.on('win:minimize', () => { mainWindow?.minimize(); });
+ipcMain.on('win:toggle-maximize', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMaximized()) mainWindow.unmaximize(); else mainWindow.maximize();
+});
+// Pełny ekran (dwuklik w wizualizację): okno zasłania także pasek zadań.
+ipcMain.on('win:toggle-fullscreen', () => {
+  if (mainWindow) mainWindow.setFullScreen(!mainWindow.isFullScreen());
+});
+ipcMain.on('win:set-fullscreen', (_, on) => {
+  if (mainWindow && mainWindow.isFullScreen() !== !!on) mainWindow.setFullScreen(!!on);
+});
+// close() przechodzi przez handler 'close', więc respektuje „Minimalizuj do traya”.
+ipcMain.on('win:close', () => { mainWindow?.close(); });
+ipcMain.on('app:relaunch', () => {
+  app.relaunch();
+  app.isQuitting = true;
+  app.quit();
+});
 
 ipcMain.handle('get-app-icon', () => {
   const path = require('path');
@@ -555,8 +819,20 @@ const { pathToFileURL } = require('url');
   return null;
 });
 
+// Tylko adresy WWW i poczta: renderer nie może kazać systemowi otworzyć
+// dowolnego protokołu (file:, smb:, własne schematy aplikacji itp.).
 ipcMain.handle('open-external', (_, url) => {
-  shell.openExternal(url);
+  try {
+    const u = new URL(String(url));
+    if (!['http:', 'https:', 'mailto:'].includes(u.protocol)) {
+      console.warn('[open-external] Odrzucono adres:', u.protocol);
+      return false;
+    }
+    shell.openExternal(u.href);
+    return true;
+  } catch {
+    return false;
+  }
 });
 
 ipcMain.handle('open-path', (_, filePath) => {
@@ -576,36 +852,27 @@ app.whenReady().then(async () => {
   console.log(`[APP] Wayland: ${isWayland}, packaged: ${app.isPackaged}`);
   console.log(`[APP] userData: ${app.getPath('userData')}`);
   loadAppSettings();
+  // Bez domyślnego (ukrytego) menu Electrona: jego akcelerator Ctrl+A
+  // „Zaznacz wszystko” zaznaczał cały interfejs, a Alt pokazywał pasek menu.
+  // Kopiuj/wklej/zaznacz w polach tekstowych Chromium obsługuje natywnie.
+  Menu.setApplicationMenu(null);
+
+  // Token API tylko dla zapytań z okna aplikacji (także audio, obrazy, SSE).
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: ['http://127.0.0.1:3001/*', 'http://localhost:3001/*', 'http://localhost:5173/api/*', 'http://127.0.0.1:5173/api/*'] },
+    (details, callback) => {
+      details.requestHeaders['X-NeonPulse-Token'] = API_TOKEN;
+      callback({ requestHeaders: details.requestHeaders });
+    },
+  );
+
   await startServer();
   createWindow();
   createTray();
-  tryInitMPRIS();
+  // Klawisze multimedialne: przez MPRIS, a globalShortcut tylko awaryjnie (patrz updateMediaShortcuts)
+  tryInitMPRIS().finally(updateMediaShortcuts);
 
-  // Klawisze multimedialne - działają na Wayland i X11
-  if (appSettings.mprisEnabled) registerMediaShortcuts();
-
-  // Ctrl+Shift+I – DevTools (zawsze dostępne, nie tylko w trybie dev)
-  try {
-    globalShortcut.register('CommandOrControl+Shift+I', () => {
-      if (mainWindow) {
-        if (mainWindow.webContents.isDevToolsOpened()) {
-          mainWindow.webContents.closeDevTools();
-        } else {
-          mainWindow.webContents.openDevTools({ mode: 'detach' });
-        }
-      }
-    });
-  } catch {}
-
-  // F5 – odśwież w trybie dev
-  if (!app.isPackaged) {
-    try {
-      globalShortcut.register('F5', () => {
-        if (mainWindow) mainWindow.webContents.reload();
-        console.log('[APP] Odświeżono renderer (F5)');
-      });
-    } catch {}
-  }
+  // Ctrl+Shift+I i F5 (dev) obsługuje teraz before-input-event w createWindow().
 
   app.on('activate', () => { if (!mainWindow) createWindow(); else mainWindow.show(); });
 });

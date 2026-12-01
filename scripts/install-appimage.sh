@@ -57,8 +57,6 @@ exec "$APPIMAGE_DEST" \
   --disable-gpu-sandbox \
   --ozone-platform=wayland \
   --enable-features=WaylandWindowDecorations \
-  --disable-gpu \
-  --disable-software-rasterizer \
   "\$@"
 WRAPPER_EOF
 chmod +x "$WRAPPER"

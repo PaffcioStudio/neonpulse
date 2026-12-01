@@ -95,5 +95,13 @@
     "electronic": "Electronic",
     "classical": "Classical"
   },
-  "cannotPlayTrack": "Cannot play: {{name}}"
+  "cannotPlayTrack": "Cannot play: {{name}}",
+  "queueUpcoming": "up next: {{count}}",
+  "queuePlayed": "Played ({{count}})",
+  "queueNowPlaying": "Now playing",
+  "queueNextUp": "Next in queue",
+  "queueLater": "Next from list",
+  "queueLaterShuffled": "Next from list (shuffled)",
+  "queueClear": "Clear",
+  "queueNothingNext": "Nothing else will play after this track."
 }

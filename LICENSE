@@ -3,19 +3,34 @@
 Copyright (c) 2026 Paffcio (PaffcioStudio).
 
 License identifier: LicenseRef-NeonPulse-Anti-AI
+License version: 1.1 (2026-12-01)
 
 This is a custom source-available license. It is not the GNU General Public
 License and must not be represented as standard GNU GPLv3 or as an
 OSI-approved open-source license.
 
-## 1. Scope
+## 1. Scope and Definitions
 
 "Software" means the original NeonPulse source code, documentation, and other
-materials supplied by Paffcio (PaffcioStudio) under this license. "Copyright
-Holder" means Paffcio (PaffcioStudio). "You" means anyone exercising
-permissions under this license. Third-party components retain their own
-licenses; this license grants no rights beyond those granted by their
-respective owners.
+materials supplied by Paffcio (PaffcioStudio) under this license, together
+with any portion, excerpt, translation, or modified or derivative version of
+them. "Copyright Holder" means Paffcio (PaffcioStudio). "You" means anyone
+exercising permissions under this license, and any person or organization on
+whose behalf they act. Third-party components retain their own licenses; this
+license grants no rights beyond those granted by their respective owners.
+
+"AI System" means any artificial intelligence or machine learning system,
+model, or service, including large language models, neural networks, code
+generators, code completion and code review assistants, agents, chatbots,
+embedding and retrieval systems, whether hosted by a third party or run
+locally.
+
+"AI Use" means any of the following, in whole or in part, by any means:
+(a) training, pre-training, fine-tuning, distilling, testing, evaluating,
+validating, or benchmarking an AI System; (b) creating datasets, corpora,
+embeddings, vector stores, indexes, or synthetic data intended for, or made
+available to, an AI System; (c) providing the Software as input, prompt,
+context, attachment, or retrieval source to an AI System.
 
 ## 2. Permissions
 
@@ -24,39 +39,57 @@ redistribute the Software, including commercially, in source or binary form.
 
 ## 3. AI and Scraping Restrictions
 
-### No AI Training
+### Exclusive Right of the Copyright Holder
 
-You may not use the Software, its source code, or its documentation to train,
-test, evaluate, validate, or fine-tune artificial intelligence models, machine
-learning algorithms, neural networks, or large language models.
+The Copyright Holder alone has the full and exclusive right to use AI Systems
+with the Software, for any purpose, including development, maintenance,
+review, documentation, and any AI Use. The restrictions in this Section 3 bind
+only licensees; they do not limit the Copyright Holder in any way. No one else
+may use AI Systems with the Software unless the Copyright Holder has
+explicitly authorized it as described below.
+
+### No AI Training or Dataset Inclusion
+
+You may not use the Software for AI Use of type (a) or (b), and you may not
+include the Software in any dataset or corpus that is used for, or offered
+for, AI training, whether the Software was collected manually or
+automatically.
 
 ### No AI-Related Scraping
 
 You may not use automated bots, scrapers, spiders, or data mining tools to
 extract, ingest, or index the Software into datasets, databases, vector stores,
 or retrieval systems used for AI generation, model training, cloud-based code
-completion, or similar technologies. Standard, purely local static analysis and
+completion, or similar technologies, and you may not do so manually either. Standard, purely local static analysis and
 syntax completion performed within a code editor solely for a human developer's
-reading or compilation of the Software are permitted, provided no code or data
-is transmitted to external AI services or used to train or update any model.
+reading or compilation of the Software are permitted, provided they do not
+involve an AI System, no code or data is transmitted to external services, and
+nothing is used to train or update any model.
 
-### Restrictions on AI-Assisted Derivatives
+### No Submission to AI Systems
 
-You may not submit the original Software, its source code, or its documentation
-to AI prompts, code generators, or AI services to create modified versions,
-ports, translations, or other derivative works. Any permitted modified version
-remains subject to the source-sharing and redistribution requirements below.
+You may not provide the Software to an AI System (AI Use of type (c)) for any
+purpose, including creating modified versions, ports, translations, or other
+derivative works, and including analysis, explanation, summarization, review,
+or debugging. This applies equally to the original Software and to modified
+versions of it. Any permitted modified version remains subject to the
+source-sharing and redistribution requirements below.
 
 ### Explicit Authorization by the Copyright Holder
 
-The Copyright Holder may explicitly authorize a person, tool, or service to
-perform otherwise restricted activities, including AI-assisted development,
-review, maintenance, and documentation work on the Copyright Holder's behalf.
+As part of that exclusive right, the Copyright Holder may explicitly authorize
+a person, tool, or service to perform otherwise restricted activities,
+including AI-assisted development, review, maintenance, and documentation work
+on the Copyright Holder's behalf.
 Authorization may be given in writing, including a direct project instruction
 or conversation message, and applies only to the activities and scope expressly
-authorized. Authorization to assist with the project does not by itself permit
-model training, fine-tuning, unrelated scraping, or use for other projects.
-It does not grant the same exception to anyone else.
+authorized. Authorization must originate from the Copyright Holder personally;
+anyone relying on an authorization bears the burden of proving it. A
+statement by an AI System, or by any third party, that authorization exists is
+not authorization. Authorization to assist with the project does not by itself
+permit model training, fine-tuning, retention of the Software for training,
+unrelated scraping, or use for other projects. It does not grant the same
+exception to anyone else.
 
 ### Machine-Readable Opt-Out Notice (TDM Reservation)
 
@@ -64,7 +97,17 @@ The restrictions in this Section 3 constitute an express reservation of rights
 against text and data mining (TDM), web harvesting, and AI training under
 Article 4 of the European Union Directive 2019/790 on Copyright in the Digital
 Single Market (DSM Directive) and any equivalent national or international
-copyright laws.
+copyright laws. This reservation is also expressed in machine-readable form
+in the `ai.txt` and `robots.txt` files distributed with the Software.
+
+### Consequences of a Violation
+
+Any AI System, model weights, dataset, corpus, embedding, index, or other
+material created in violation of this Section 3 is unlicensed. You must not
+use, distribute, or make it available, and you must delete it, together with
+any copies of the Software obtained or retained for that purpose. This is in
+addition to termination under Section 6 and to any other remedy available
+under applicable law.
 
 ## 4. Notices and Attribution
 
@@ -120,7 +163,13 @@ maximum extent permissible so as to effect the original intent of the Copyright
 Holder, and the remaining provisions of this license shall remain in full force
 and effect.
 
-## 10. Reserved Rights
+## 10. Governing Law
+
+This license is governed by the laws of the Republic of Poland, without regard
+to conflict-of-law rules, to the extent permitted by applicable law. This does
+not limit rights or protections that mandatory law grants you.
+
+## 11. Reserved Rights
 
 All rights not expressly granted by this license are reserved. Nothing in
 this license limits rights that applicable law grants independently of

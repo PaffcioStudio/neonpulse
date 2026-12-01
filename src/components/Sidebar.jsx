@@ -6,7 +6,7 @@ import {
   Tag, ListPlus, Music2, FileX2, Copy, Mic2, BarChart2, Radio
 } from 'lucide-react';
 
-export default function Sidebar({ activeView, setActiveView, isOpen, setOpen, scanInfo, libraryCount, onImportExport }) {
+export default function Sidebar({ customFrame = false, hidden = false, activeView, setActiveView, isOpen, setOpen, scanInfo, libraryCount, onImportExport }) {
   const { t } = useTranslation(['common', 'library', 'settings', 'radio']);
 
   const NAV = [
@@ -25,21 +25,21 @@ export default function Sidebar({ activeView, setActiveView, isOpen, setOpen, sc
     { id: 'smart',     icon: Sparkles,  label: t('smartMixes', { ns: 'library' }) },
     { id: 'playlists', icon: ListPlus,  label: t('playlists', { ns: 'common' }) },
     'sep',
-    { id: 'radio',      icon: Radio,   label: t('radioStations', { ns: 'radio' }), iconClass: 'text-emerald-400' },
+    { id: 'radio',      icon: Radio,   label: t('radioStations', { ns: 'radio' }) },
     'sep',
-    { id: 'missing',    icon: FileX2,  label: t('missingFiles', { ns: 'library' }), iconClass: 'text-amber-400' },
-    { id: 'duplicates', icon: Copy,    label: t('duplicates', { ns: 'library' }), iconClass: 'text-blue-400' },
+    { id: 'missing',    icon: FileX2,  label: t('missingFiles', { ns: 'library' }) },
+    { id: 'duplicates', icon: Copy,    label: t('duplicates', { ns: 'library' }) },
     'sep',
     { id: 'lyrics',     icon: Mic2,    label: t('lyrics', { ns: 'player' }) },
-    { id: 'stats',      icon: BarChart2, label: t('stats', { ns: 'common' }), iconClass: 'text-purple-400' },
+    { id: 'stats',      icon: BarChart2, label: t('stats', { ns: 'common' }) },
     'sep',
     { id: 'settings',  icon: Settings,  label: t('settings', { ns: 'common' }) },
   ];
   return (
-    <aside className={`${isOpen ? 'w-64' : 'w-[68px]'} flex-shrink-0 transition-[width] duration-300 ease-in-out bg-zinc-950 border-r border-zinc-800/60 flex flex-col z-20 overflow-hidden`}>
+    <aside className={`${hidden ? 'w-0 opacity-0 border-r-0 duration-500' : `${isOpen ? 'w-64' : 'w-[68px]'} duration-300`} flex-shrink-0 transition-[width,opacity] ease-in-out bg-zinc-950 bg-gradient-to-b from-accent/[0.05] via-transparent to-accent-2/[0.04] border-r border-zinc-800/60 flex flex-col z-20 overflow-hidden`}>
 
-      {/* Logo */}
-      <div className="px-4 py-4 flex items-center justify-between flex-shrink-0">
+      {/* Logo (przy własnej belce okna: obszar do przeciągania, wysokość = górny pasek) */}
+      <div className={`px-4 h-14 flex items-center justify-between flex-shrink-0 ${customFrame ? 'app-drag' : ''}`}>
         <div className={`flex flex-col overflow-hidden transition-all duration-300 ${isOpen ? 'opacity-100 w-auto' : 'opacity-0 w-0'}`}>
           <h1 className="text-xl font-black italic tracking-tighter accent-gradient-text leading-none whitespace-nowrap">
             NEON<span className="text-white not-italic">PULSE</span>
@@ -69,13 +69,16 @@ export default function Sidebar({ activeView, setActiveView, isOpen, setOpen, sc
               title={!isOpen ? item.label : undefined}
               className={`w-full flex items-center ${isOpen ? 'gap-3 px-3' : 'justify-center px-0'} py-2 rounded-lg transition-all border-l-2 group ${
                 active
-                  ? 'bg-white/[0.06] text-white accent-sidebar-indicator'
-                  : 'text-zinc-500 border-transparent hover:text-white hover:bg-white/[0.04]'
+                  ? 'bg-accent/[0.12] text-white accent-sidebar-indicator shadow-[inset_0_0_0_1px_rgb(var(--accent-rgb)/0.18)]'
+                  : 'text-zinc-400 border-transparent hover:text-white hover:bg-accent/[0.06]'
               }`}
             >
+              {/* Ikony w odcieniu motywu; serce zostaje czerwone jako znak ulubionych */}
               <Icon
                 size={17}
-                className={active ? 'accent-text' : (item.iconClass || 'group-hover:text-zinc-300 transition-colors')}
+                className={`transition-colors ${
+                  item.iconClass || (active ? 'text-accent' : 'text-accent/55 group-hover:text-accent')
+                }`}
               />
               {isOpen && (
                 <span className="text-sm font-medium truncate">{item.label}</span>

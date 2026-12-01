@@ -140,8 +140,8 @@ export default function LyricsView({ currentSong, audioRef }) {
       <div className="flex items-center gap-3 px-6 pt-6 pb-4 flex-shrink-0">
         <Mic2 size={18} className="text-accent" />
         <div className="min-w-0 flex-1">
-          <h2 className="text-base font-bold text-white truncate">{currentSong.title}</h2>
-          <p className="text-xs text-zinc-500 truncate">{currentSong.artist}</p>
+          <h2 className="selectable text-base font-bold text-white truncate">{currentSong.title}</h2>
+          <p className="selectable text-xs text-zinc-500 truncate">{currentSong.artist}</p>
         </div>
         {source === 'lrc' && (
           <span className="text-[11px] text-accent/70 bg-accent/10 border border-accent/20 px-2 py-0.5 rounded-full flex-shrink-0">
@@ -163,7 +163,7 @@ export default function LyricsView({ currentSong, audioRef }) {
           </div>
         ) : parsed ? (
           /* Zsynchronizowane .lrc */
-          <div className="space-y-2 py-12 text-center">
+          <div className="selectable space-y-2 py-12 text-center">
             {parsed.map((line, i) => (
               <div
                 key={i}
@@ -183,7 +183,7 @@ export default function LyricsView({ currentSong, audioRef }) {
         ) : embedded ? (
           /* Zwykły tekst embedded */
           <div className="py-8">
-            <p className="whitespace-pre-line text-zinc-300 text-sm leading-loose text-center">
+            <p className="selectable whitespace-pre-line text-zinc-300 text-sm leading-loose text-center">
               {embedded}
             </p>
           </div>

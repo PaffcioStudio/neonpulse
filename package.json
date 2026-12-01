@@ -1,10 +1,10 @@
 {
   "name": "neonpulse-player",
-  "version": "3.6.3",
-  "license": "SEE LICENSE IN LICENSE",
+  "version": "3.7.2",
+  "license": "LicenseRef-NeonPulse-Anti-AI",
   "productName": "NeonPulse",
   "desktopName": "pl.paffcio.neonpulse.desktop",
-  "description": "NeonPulse – lokalny odtwarzacz audio z SQLite, smart playlistami i integracją z Linux",
+  "description": "NeonPulse - lokalny odtwarzacz audio z SQLite, smart playlistami i integracją z Linux",
   "author": {
     "name": "Paffcio",
     "email": "pawelpotrykus94@gmail.com",
@@ -16,14 +16,16 @@
   "scripts": {
     "dev": "vite",
     "server": "node server.js",
-    "start": "concurrently -k \"vite\" \"wait-on tcp:5173 && ELECTRON_NO_SANDBOX=1 LIBVA_DRIVER_NAME=dummy electron . --no-sandbox --disable-gpu-sandbox --ozone-platform=wayland --enable-features=WaylandWindowDecorations --disable-gpu --disable-software-rasterizer\"",
+    "start": "concurrently -k \"vite\" \"wait-on tcp:5173 && ELECTRON_NO_SANDBOX=1 LIBVA_DRIVER_NAME=dummy electron . --no-sandbox --disable-gpu-sandbox --ozone-platform=wayland --enable-features=WaylandWindowDecorations\"",
     "build": "vite build",
     "dist": "npm run build && electron-builder --linux",
     "install-deb": "node scripts/install-deb.js",
     "postinstall": "electron-builder install-app-deps"
   },
   "dependencies": {
-    "better-sqlite3": "^9.4.3",
+    "@tanstack/react-virtual": "^3.14.31",
+    "abstract-socket": "file:scripts/stubs/abstract-socket",
+    "better-sqlite3": "^13.2.0",
     "body-parser": "^1.20.2",
     "chokidar": "^3.5.3",
     "cors": "^2.8.6",
@@ -34,32 +36,31 @@
     "i18next-http-backend": "^4.0.0",
     "lucide-react": "^0.263.1",
     "mpris-service": "^2.1.2",
-    "music-metadata": "^7.13.4",
+    "music-metadata": "^13.0.3",
     "node-id3": "^0.2.6",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "react-i18next": "^17.0.8"
   },
   "devDependencies": {
-    "@vitejs/plugin-react": "^4.0.0",
+    "@vitejs/plugin-react": "^5.2.0",
     "autoprefixer": "^10.4.14",
     "concurrently": "^9.2.1",
-    "electron": "^28.3.3",
+    "electron": "^45.5.0",
     "electron-builder": "^26.8.1",
     "postcss": "^8.4.27",
     "tailwindcss": "^3.3.3",
-    "vite": "^4.4.0",
+    "vite": "^7.3.8",
     "wait-on": "^7.0.1"
   },
   "build": {
     "appId": "pl.paffcio.neonpulse",
     "productName": "NeonPulse",
-    "copyright": "Copyright © 2026 Paffcio",
+    "copyright": "Copyright © 2026 Paffcio (PaffcioStudio)",
     "asar": true,
     "asarUnpack": [
       "node_modules/better-sqlite3/**",
       "node_modules/mpris-service/**",
-      "node_modules/abstract-socket/**",
       "node_modules/bindings/**",
       "node_modules/file-uri-to-path/**"
     ],
@@ -69,6 +70,7 @@
       "electron-main.js",
       "package.json",
       "LICENSE",
+      "ai.txt",
       "build/icons/**",
       "node_modules/**"
     ],
@@ -110,9 +112,7 @@
         "--no-sandbox",
         "--disable-gpu-sandbox",
         "--ozone-platform=wayland",
-        "--enable-features=WaylandWindowDecorations",
-        "--disable-gpu",
-        "--disable-software-rasterizer"
+        "--enable-features=WaylandWindowDecorations"
       ]
     },
     "deb": {
@@ -136,6 +136,10 @@
         "to": "LICENSE"
       },
       {
+        "from": "ai.txt",
+        "to": "ai.txt"
+      },
+      {
         "from": "resources/icons",
         "to": "icons"
       },
@@ -144,5 +148,8 @@
         "to": "stations"
       }
     ]
+  },
+  "overrides": {
+    "abstract-socket": "$abstract-socket"
   }
 }

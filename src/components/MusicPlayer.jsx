@@ -27,6 +27,12 @@ import EqualizerPanel   from './EqualizerPanel';
 import { usePlayer, REPEAT_MODES } from '../hooks/usePlayer';
 import { useRadioPlayer } from '../hooks/useRadioPlayer';
 import { useLastFm } from '../hooks/useLastFm';
+import { useSelectionGuard } from '../hooks/useSelectionGuard';
+import { useWindowFrame, windowActions } from '../hooks/useWindowFrame';
+import { useIdle } from '../hooks/useIdle';
+import WindowControls from './WindowControls';
+import { createOrbit } from '../visualizers/orbit';
+import { createHorizon } from '../visualizers/horizon';
 import {
   getCoverSrc, COVER_PLACEHOLDER, filterBySmartRules,
   shuffleArray, pluralTracks, extractDominantColor, applyTheme
@@ -67,7 +73,8 @@ export default function MusicPlayer() {
     autoPlayLast:false, gaplessPlayback:false, crossfade:false,
     defaultShuffle:false, rememberVolume:true, rememberQueue:false,
     minimizeToTray:true, startMinimized:false, showTrayControls:true,
-    mprisEnabled:true,
+    mprisEnabled:true, customTitleBar:true,
+    idleHideUi:true, idleHideSeconds:5, neutralText:false,
     animationsEnabled:true, showVisualizer:true, visualizerMode:'nebula', showVisualizerBackdrop:true, compactMode:false, showAlbumColors:true,
     fadeInOnPlay:false, replayGainEnabled:true,
     showBtnEqualizer:true,
@@ -201,7 +208,14 @@ export default function MusicPlayer() {
   useEffect(() => { setRadioFaviconFailed(false); }, [radio.currentStation?.id, radio.currentStation?.slug, radio.currentStation?.favicon]);
 
   // ─── Last.fm scrobbling ─────────────────────────────────────
-  const lastfm = useLastFm(player.currentSong, player.isPlaying, player.progress);
+  const lastfm = useLastFm(player.currentSong, player.isPlaying);
+
+  // ─── Zaznaczanie tekstu: blokada Ctrl+A, Esc / klik czyści zaznaczenie ───
+  useSelectionGuard();
+
+  // ─── Własna belka okna ───────────────────────────────────────
+  const windowFrame = useWindowFrame();
+  const customFrame = windowFrame.customFrame;
 
   // ─── Toast notifications ──────────────────────────────────────
   const showToast = useCallback((msg, type = 'error') => {
@@ -252,6 +266,10 @@ export default function MusicPlayer() {
     applyTheme(settings.theme || 'fuchsia');
   }, [settings.theme]);
 
+  useEffect(() => {
+    document.documentElement.setAttribute('data-neutral-text', settings.neutralText ? 'true' : 'false');
+  }, [settings.neutralText]);
+
   // ─── Aktualizuj tłumaczenia menu traya przy zmianie języka ────
   useEffect(() => {
     updateTrayTranslations();
@@ -285,6 +303,7 @@ export default function MusicPlayer() {
       startMinimized:   settings.startMinimized,
       showTrayControls: settings.showTrayControls,
       mprisEnabled:     settings.mprisEnabled,
+      customTitleBar:   settings.customTitleBar !== false,
       startup:          true,
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -360,8 +379,8 @@ export default function MusicPlayer() {
           localStorage.setItem('neonpulse_queue',     JSON.stringify(player.queue.map(s => s.id)));
           localStorage.setItem('neonpulse_queue_idx', JSON.stringify(player.queueIndex));
         }
-        if (player.audioRef?.current && player.progress > 0) {
-          localStorage.setItem('neonpulse_last_pos', JSON.stringify(player.progress));
+        if (player.audioRef?.current && player.getProgress() > 0) {
+          localStorage.setItem('neonpulse_last_pos', JSON.stringify(player.getProgress()));
         }
       } catch {}
     };
@@ -372,7 +391,25 @@ export default function MusicPlayer() {
       window.removeEventListener('beforeunload', save);
       try { ipcRenderer.removeListener('app:before-quit', save); } catch {}
     };
-  }, [player.isPlaying, player.queue, player.queueIndex, player.progress, radio.currentStation, radio.isPlaying]);
+  }, [player.isPlaying, player.queue, player.queueIndex, radio.currentStation, radio.isPlaying]);
+
+  // ─── Tekst bieżącego utworu ─────────────────────────────────
+  // Biblioteka nie zawiera tekstów (tylko hasLyrics), więc dla grającego
+  // utworu dociągamy go osobno i dopisujemy do wpisu w kolejce.
+  useEffect(() => {
+    const song = player.currentSong;
+    if (!song?.id || !song.hasLyrics || song.lyrics) return;
+    let cancelled = false;
+    fetch(`${API_URL}/lyrics/embedded?songId=${encodeURIComponent(song.id)}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (cancelled || !data?.lyrics) return;
+        player.setCurrentSong(prev => (prev?.id === song.id ? { ...prev, lyrics: data.lyrics } : prev));
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [player.currentSong?.id, player.currentSong?.hasLyrics]);
 
   // ─── Album ambient color ────────────────────────────────────
   useEffect(() => {
@@ -516,19 +553,37 @@ export default function MusicPlayer() {
     fetchLibrary();
     fetchPlaylists();
     const es = new EventSource(`${API_URL}/events`);
-    es.addEventListener('song_added',      () => fetchLibrary());
-    es.addEventListener('song_removed',    () => fetchLibrary());
-    es.addEventListener('library_changed', () => fetchLibrary());
+    // Skan wysyła zdarzenie dla każdego pliku. Zamiast pobierać całą bibliotekę
+    // setki razy, łączymy serię zdarzeń w jedno odświeżenie.
+    let libTimer = null;
+    const refreshLibrarySoon = () => {
+      clearTimeout(libTimer);
+      libTimer = setTimeout(() => fetchLibrary(), 400);
+    };
+    es.addEventListener('song_added',      refreshLibrarySoon);
+    es.addEventListener('song_removed',    refreshLibrarySoon);
+    es.addEventListener('library_changed', refreshLibrarySoon);
     es.addEventListener('favorite_changed', e => {
       const { id, isFavorite } = JSON.parse(e.data);
       setLibrary(prev => prev.map(s => s.id===id ? {...s, isFavorite} : s));
       player.setCurrentSong(prev => prev?.id===id ? {...prev, isFavorite} : prev);
       player.setQueue(prev => prev.map(s => s.id===id ? {...s, isFavorite} : s));
     });
-    es.addEventListener('scan_done', e => { setScanInfo({ isScanning:false, count:JSON.parse(e.data).count }); fetchLibrary(); });
+    es.addEventListener('scan_done', e => {
+      const d = JSON.parse(e.data);
+      setScanInfo({ isScanning:false, count:d.count });
+      if (d.changed) refreshLibrarySoon();
+    });
+    es.addEventListener('fill_missing_done', e => {
+      const d = JSON.parse(e.data);
+      if (d.error) { showToast(t('fillMissingError', { ns: 'settings' }), 'error'); return; }
+      showToast(d.updated
+        ? t('fillMissingDone', { ns: 'settings', updated: d.updated, checked: d.checked })
+        : t('fillMissingNothing', { ns: 'settings', checked: d.checked }), 'success');
+    });
     es.addEventListener('status',    e => { const d=JSON.parse(e.data); setScanInfo({ isScanning:d.isScanning, count:d.count||0, scanned:d.scanned, total:d.total }); });
     es.onerror = () => {};
-    return () => es.close();
+    return () => { clearTimeout(libTimer); es.close(); };
   }, [fetchLibrary, fetchPlaylists]);
 
   // ─── Sync tray controls z ustawieniami ─────────────────────
@@ -577,11 +632,30 @@ export default function MusicPlayer() {
     let w = canvas.clientWidth, h = canvas.clientHeight;
     canvas.width = w; canvas.height = h;
 
+    // ResizeObserver zamiast window.resize: canvas zmienia rozmiar także wtedy,
+    // gdy chowa się sidebar lub dolny pasek (tryb bezczynności), a okno nie.
+    // Zmiana canvas.width/height czyści obraz. ResizeObserver odpala po
+    // rysowaniu klatki, więc bez tego przez chwilę widać czarny ekran
+    // (np. przy chowaniu paneli). Przenosimy poprzednią klatkę przeskalowaną
+    // i wymuszamy rysowanie w najbliższej klatce.
+    let resizeTmp = null;
     const onResize = () => {
-      w = canvas.clientWidth; h = canvas.clientHeight;
-      canvas.width = w; canvas.height = h;
+      const nw = canvas.clientWidth, nh = canvas.clientHeight;
+      if (nw === w && nh === h) return;
+      if (w > 0 && h > 0 && nw > 0 && nh > 0) {
+        resizeTmp = resizeTmp || document.createElement('canvas');
+        resizeTmp.width = w; resizeTmp.height = h;
+        resizeTmp.getContext('2d').drawImage(canvas, 0, 0);
+        canvas.width = nw; canvas.height = nh;
+        ctx.drawImage(resizeTmp, 0, 0, nw, nh);
+      } else {
+        canvas.width = nw; canvas.height = nh;
+      }
+      w = nw; h = nh;
+      lastFrame = 0;
     };
-    window.addEventListener('resize', onResize);
+    const canvasRO = new ResizeObserver(onResize);
+    canvasRO.observe(canvas);
 
     const accentRaw = getComputedStyle(document.documentElement)
       .getPropertyValue('--accent-from').trim();
@@ -589,6 +663,17 @@ export default function MusicPlayer() {
     const accentRgb2 = hexToRgb(
       getComputedStyle(document.documentElement).getPropertyValue('--accent-to').trim() || accentRaw
     );
+    // Trzeci kolor motywu: kontrastowy dodatek (szczyty słupków, co trzeci
+    // pierścień/pasmo, część cząsteczek), różny w każdym motywie.
+    const accentRgb3 = hexToRgb(
+      getComputedStyle(document.documentElement).getPropertyValue('--accent-3').trim() || accentRaw
+    );
+
+    // Wizualizacje w osobnych modułach (src/visualizers) trzymają własny stan
+    // (wygładzanie, przesunięcia), więc instancja powstaje raz na efekt.
+    const customDraw = settings.visualizerMode === 'orbit' ? createOrbit()
+      : settings.visualizerMode === 'horizon' ? createHorizon()
+      : null;
 
     // Cząsteczki
     const PARTICLE_COUNT = 28;
@@ -598,6 +683,7 @@ export default function MusicPlayer() {
       speed: Math.random() * 0.0004 + 0.0001,
       angle: Math.random() * Math.PI * 2,
       opacity: Math.random() * 0.4 + 0.1,
+      alt: Math.random() < 0.35, // w kolorze dodatkowym motywu
     }));
 
     // ── Gwiazdki (rating) ──────────────────────────────────────
@@ -674,6 +760,15 @@ export default function MusicPlayer() {
       ctx.clearRect(0, 0, w, h);
       const visualizerMode = settings.visualizerMode || 'nebula';
 
+      if (customDraw) {
+        const a = player.audioRef.current;
+        // Postęp utworu 0..1 (pierścień w „Orbicie”); dla radia brak długości.
+        const progress = radio.isPlaying ? null
+          : (a && Number.isFinite(a.duration) && a.duration > 0 ? a.currentTime / a.duration : 0);
+        customDraw(ctx, { w, h, t: ts / 1000, freqBuf, timeBuf, playing, accentRgb, accentRgb2, accentRgb3, progress });
+        return;
+      }
+
       if (visualizerMode === 'bars') {
         const bars = 42;
         const barW = w / bars;
@@ -688,7 +783,8 @@ export default function MusicPlayer() {
           const v = playing ? freqBuf[fi] / 255 : 0.08 + Math.sin(t + i * 0.2) * 0.03;
           const bh = Math.max(3, v * h * 0.48);
           const mix = i / bars;
-          const color = mix < 0.5 ? accentRgb : accentRgb2;
+          // Szczyty w kolorze dodatkowym motywu
+          const color = v > 0.72 ? accentRgb3 : (mix < 0.5 ? accentRgb : accentRgb2);
           ctx.fillStyle = `rgba(${color},${0.28 + v * 0.62})`;
           const x = i * barW + barW * 0.16;
           const y = baseY - bh / 2;
@@ -718,7 +814,7 @@ export default function MusicPlayer() {
             const y = cy + Math.sin(a) * r * wobble;
             if (p === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
           }
-          ctx.strokeStyle = `rgba(${i % 2 ? accentRgb : accentRgb2},${0.12 + ratio * 0.35})`;
+          ctx.strokeStyle = `rgba(${[accentRgb, accentRgb2, accentRgb3][i % 3]},${0.12 + ratio * 0.35})`;
           ctx.lineWidth = 1 + ratio * 3;
           ctx.stroke();
         }
@@ -742,9 +838,9 @@ export default function MusicPlayer() {
             const y = yBase + Math.sin(x * 0.011 + t * (1.5 + band * 0.25) + band) * h * 0.055 + tone * h * 0.16;
             ctx.lineTo(x, y);
           }
-          ctx.strokeStyle = `rgba(${band % 2 ? accentRgb : accentRgb2},${0.18 + energy * 0.28})`;
+          ctx.strokeStyle = `rgba(${[accentRgb, accentRgb2, accentRgb3][band % 3]},${0.18 + energy * 0.28})`;
           ctx.lineWidth = 2 + band * 0.7;
-          ctx.shadowColor = `rgba(${band % 2 ? accentRgb : accentRgb2},0.45)`;
+          ctx.shadowColor = `rgba(${[accentRgb, accentRgb2, accentRgb3][band % 3]},0.45)`;
           ctx.shadowBlur = 18;
           ctx.stroke();
           ctx.shadowBlur = 0;
@@ -816,7 +912,7 @@ export default function MusicPlayer() {
         const alpha = p.opacity * (0.4 + (playing ? energy * 0.6 : 0));
         ctx.beginPath();
         ctx.arc(px, py, sz, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(${accentRgb},${alpha})`;
+        ctx.fillStyle = `rgba(${p.alt ? accentRgb3 : accentRgb},${alpha})`;
         ctx.fill();
       }
 
@@ -865,7 +961,7 @@ export default function MusicPlayer() {
           const fi = Math.floor(((freqBuf.length * 0.4) + i * (freqBuf.length * 0.02)));
           const v = freqBuf[Math.min(fi, freqBuf.length-1)] / 255;
           const bh = v * h * 0.08;
-          ctx.fillStyle = `rgba(${accentRgb2},${v * 0.5})`;
+          ctx.fillStyle = `rgba(${accentRgb3},${v * 0.5})`;
           ctx.beginPath();
           if (ctx.roundRect) ctx.roundRect(i * tw + 1, 0, tw - 2, bh, [0,0,4,4]);
           else ctx.rect(i * tw + 1, 0, tw - 2, bh);
@@ -877,7 +973,7 @@ export default function MusicPlayer() {
     render(0);
     return () => {
       cancelAnimationFrame(animFrameRef.current);
-      window.removeEventListener('resize', onResize);
+      canvasRO.disconnect();
     };
   }, [activeView, player.isPlaying, radio.isPlaying, settings.showVisualizer, settings.showAlbumColors, settings.showVisualizerBackdrop, settings.visualizerMode, settings.theme, player.currentSong?.id, player.currentSong?.rating]);
 
@@ -965,10 +1061,16 @@ export default function MusicPlayer() {
   };
 
   const handleRescan = () => fetch(`${API_URL}/library/rescan`, { method:'POST' });
+  const handleFillMissing = () => fetch(`${API_URL}/library/fill-missing`, { method:'POST' });
 
   // ── Skróty klawiszowe ──────────────────────────────────────────
   const searchInputRef = useRef(null);
   useEffect(() => {
+    const seekBySeconds = (delta) => {
+      const a = player.audioRef.current;
+      if (!a || !Number.isFinite(a.duration) || a.duration <= 0) return;
+      player.seekTo((a.currentTime + delta) / a.duration);
+    };
     const handler = (e) => {
       const tag = document.activeElement?.tagName;
       const inInput = tag === 'INPUT' || tag === 'TEXTAREA';
@@ -993,21 +1095,23 @@ export default function MusicPlayer() {
           e.preventDefault();
           player.handlePlayPause();
           break;
+        // seekTo przyjmuje ułamek 0..1, a głośność jest w skali 0..100.
         case 'ArrowRight':
           e.preventDefault();
-          e.shiftKey ? player.seekTo(player.audioRef.current?.currentTime + 10) : player.handleNext();
+          e.shiftKey ? seekBySeconds(10) : player.handleNext();
           break;
         case 'ArrowLeft':
           e.preventDefault();
-          e.shiftKey ? player.seekTo(player.audioRef.current?.currentTime - 10) : player.handlePrev();
+          e.shiftKey ? seekBySeconds(-10) : player.handlePrev();
           break;
         case 'ArrowUp':
           e.preventDefault();
-          player.setVolume(v => Math.min(1, v + 0.05));
+          player.setIsMuted(false);
+          player.setVolume(v => Math.min(100, v + 5));
           break;
         case 'ArrowDown':
           e.preventDefault();
-          player.setVolume(v => Math.max(0, v - 0.05));
+          player.setVolume(v => Math.max(0, v - 5));
           break;
         case 'm': case 'M':
           player.setIsMuted(v => !v);
@@ -1040,16 +1144,21 @@ export default function MusicPlayer() {
       e.preventDefault();
       dragCounterRef.current = 0;
       setIsDragOver(false);
+      // Prawdziwa ścieżka na dysku: webUtils.getPathForFile (Electron 32+ nie ma
+      // już File.path). entry.fullPath to ścieżka wirtualna („/Folder”), nie z dysku.
+      const realPath = (file) => {
+        if (!file) return '';
+        try { return window.require?.('electron')?.webUtils?.getPathForFile?.(file) || file.path || ''; }
+        catch { return file.path || ''; }
+      };
       const items = [...e.dataTransfer.items];
       const paths = [];
       for (const item of items) {
         const entry = item.webkitGetAsEntry?.();
-        if (entry?.isDirectory) {
-          paths.push(entry.fullPath || item.getAsFile()?.path);
-        } else {
-          const file = item.getAsFile();
-          if (file?.path) paths.push(require('path').dirname(file.path));
-        }
+        const p = realPath(item.getAsFile());
+        if (!p) continue;
+        if (entry?.isDirectory) paths.push(p);
+        else paths.push(p.slice(0, p.lastIndexOf('/')) || '/');
       }
       const unique = [...new Set(paths.filter(Boolean))];
       for (const p of unique) {
@@ -1178,6 +1287,7 @@ export default function MusicPlayer() {
         startMinimized:   next.startMinimized,
         showTrayControls: next.showTrayControls,
         mprisEnabled:     next.mprisEnabled,
+        customTitleBar:   next.customTitleBar !== false,
       });
       return next;
     });
@@ -1216,10 +1326,38 @@ export default function MusicPlayer() {
 
   const isListView = ['library','favorites','mix-80','mix-90','mix-00','smart'].includes(activeView);
 
+  // ─── Bezczynność na „Teraz gramy”: chowanie interfejsu ─────────
+  // Zostaje sama wizualizacja (okładka i tytuł). Nie chowamy, gdy otwarte
+  // jest cokolwiek, z czym użytkownik może właśnie pracować.
+  const idleHideEnabled = settings.idleHideUi !== false
+    && activeView === 'home'
+    && !!(player.currentSong || radio.currentStation)
+    && !isQueueOpen && !showEqualizer && !isNowPlaying && !showSleepTimer
+    && !ctxMenu.visible && !tagEditorSong && !bulkEditSongs && !showImportExport;
+  const idleSeconds = Math.min(30, Math.max(1, Number(settings.idleHideSeconds) || 5));
+  const uiHidden = useIdle(idleHideEnabled, idleSeconds * 1000);
+
+  // Esc wychodzi z pełnego ekranu (poza polami tekstowymi, gdzie Esc czyści wyszukiwarkę).
+  useEffect(() => {
+    if (!windowFrame.fullscreen) return undefined;
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      windowActions.setFullscreen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [windowFrame.fullscreen]);
+
   // ─────────────────────────────────────────────────────────────
   return (
-    <div className="flex h-screen bg-black text-white font-sans overflow-hidden">
+    <div className={`flex h-screen bg-black text-white font-sans overflow-hidden ${
+      customFrame && !windowFrame.maximized && !windowFrame.fullscreen && !uiHidden ? 'border border-zinc-800/80' : ''
+    }`} style={uiHidden ? { cursor: 'none' } : undefined}>
       <Sidebar
+        customFrame={customFrame}
+        hidden={uiHidden}
         activeView={activeView} setActiveView={setActiveView}
         isOpen={isSidebarOpen} setOpen={setSidebarOpen}
         scanInfo={scanInfo} libraryCount={library.length}
@@ -1247,7 +1385,15 @@ export default function MusicPlayer() {
         )}
 
         {/* TOP BAR */}
-        <div className="relative z-30 h-14 flex items-center justify-between px-5 bg-black/20 backdrop-blur-sm border-b border-zinc-800/40 flex-shrink-0">
+        {/* Bez backdrop-blur: przy renderowaniu programowym (--disable-gpu) blur
+            nad przewijaną listą był przeliczany w każdej klatce. */}
+        {/* Górny pasek (z belką okna) chowa się płynnie przy bezczynności:
+            grid 1fr -> 0fr animuje wysokość bez znajomości jej wartości. */}
+        <div className="grid flex-shrink-0 relative z-30 transition-[grid-template-rows,opacity] duration-500 ease-in-out"
+          style={{ gridTemplateRows: uiHidden ? '0fr' : '1fr', opacity: uiHidden ? 0 : 1 }}>
+        <div className="min-h-0 overflow-hidden">
+        <div className={`relative z-30 h-14 flex items-center justify-between pl-5 ${customFrame ? 'pr-2 app-drag' : 'pr-5'} bg-zinc-950/75 border-b border-zinc-800/40 flex-shrink-0`}
+          onDoubleClick={e => { if (customFrame && e.target === e.currentTarget) windowActions.toggleMaximize(); }}>
           <div className="flex-1 max-w-lg relative">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-600" size={15} />
             <input
@@ -1255,12 +1401,33 @@ export default function MusicPlayer() {
               ref={searchInputRef}
               onChange={e => setSearchQuery(e.target.value)}
               placeholder={t('searchPlaceholder', { ns: 'common' })}
-              className="w-full bg-zinc-900/70 border border-zinc-800/60 rounded-full py-1.5 pl-9 pr-4 text-sm focus:outline-none transition-all"
+              className="w-full bg-zinc-900/70 border border-zinc-800/60 rounded-full py-1.5 pl-9 pr-9 text-sm focus:outline-none transition-all"
               style={{ '--tw-ring-color': 'var(--accent-border)' }}
               onFocus={e => e.target.style.borderColor = 'var(--accent-border)'}
               onBlur={e  => e.target.style.borderColor = ''}
             />
+            {searchQuery && (
+              <button
+                type="button"
+                // mousedown zamiast click + preventDefault: pole nie traci fokusu,
+                // więc po wyczyszczeniu można od razu pisać dalej.
+                onMouseDown={e => {
+                  if (e.button !== 0) return;
+                  e.preventDefault();
+                  setSearchQuery('');
+                  searchInputRef.current?.focus();
+                }}
+                title={t('clear', { ns: 'common' })}
+                aria-label={t('clear', { ns: 'common' })}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 flex items-center justify-center rounded-full text-zinc-500 hover:text-white hover:bg-white/10 transition-colors"
+              >
+                <X size={14} />
+              </button>
+            )}
           </div>
+          {customFrame && <WindowControls maximized={windowFrame.maximized} />}
+        </div>
+        </div>
         </div>
 
         {/* CONTENT */}
@@ -1268,7 +1435,13 @@ export default function MusicPlayer() {
 
           {/* ── HOME ── */}
           {activeView === 'home' && (
-            <div className="h-full relative flex flex-col" ref={homeRef}>
+            <div className="h-full relative flex flex-col" ref={homeRef}
+              onDoubleClick={e => {
+                // Dwuklik w wizualizację: pełny ekran (zasłania też pasek zadań).
+                if (e.target.closest('button, a, input, .selectable')) return;
+                window.getSelection?.()?.removeAllRanges();
+                windowActions.toggleFullscreen();
+              }}>
               <div className="absolute inset-0 pointer-events-none">
                 <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-transparent to-black/70 z-10" />
                 {settings.showVisualizer && <canvas ref={canvasRef} className="w-full h-full opacity-80" style={{ mixBlendMode: "screen" }} />}
@@ -1311,9 +1484,9 @@ export default function MusicPlayer() {
                         <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-emerald-500/10 rounded-full border border-emerald-500/20 text-xs font-semibold text-emerald-400 mb-1">
                           <span className="w-1.5 h-1.5 rounded-full bg-red-400 animate-pulse" /> {t('liveNow', { ns: 'radio' })}
                         </div>
-                        <h1 className="text-4xl md:text-6xl font-black leading-none tracking-tight">{radio.currentStation.type === 'openfm' ? stripEmoji(radio.currentStation.name) : radio.currentStation.name}</h1>
+                        <h1 className="selectable text-4xl md:text-6xl font-black leading-none tracking-tight">{radio.currentStation.type === 'openfm' ? stripEmoji(radio.currentStation.name) : radio.currentStation.name}</h1>
                         {radio.nowPlaying?.title ? (
-                          <h2 className="text-xl md:text-3xl text-zinc-300 font-bold">
+                          <h2 className="selectable text-xl md:text-3xl text-zinc-300 font-bold">
                             {radio.nowPlaying.artist ? `${radio.nowPlaying.artist} — ${radio.nowPlaying.title}` : radio.nowPlaying.title}
                           </h2>
                         ) : radio.currentStation.genre ? (
@@ -1352,9 +1525,9 @@ export default function MusicPlayer() {
                         <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-white/5 rounded-full border border-white/10 text-xs font-semibold accent-text mb-1">
                           <Music2 size={11} /> {player.currentSong.genre || t('unknownGenre', { ns: 'common' })}
                         </div>
-                        <h1 className="text-4xl md:text-6xl font-black leading-none tracking-tight">{player.currentSong.title}</h1>
-                        <h2 className="text-xl md:text-3xl text-zinc-300 font-bold">{player.currentSong.artist}</h2>
-                        <h3 className="text-sm text-zinc-500">
+                        <h1 className="selectable text-4xl md:text-6xl font-black leading-none tracking-tight">{player.currentSong.title}</h1>
+                        <h2 className="selectable text-xl md:text-3xl text-zinc-300 font-bold">{player.currentSong.artist}</h2>
+                        <h3 className="selectable text-sm text-zinc-500">
                           {player.currentSong.album}
                           {player.currentSong.year > 0 ? ` • ${player.currentSong.year}` : ''}
                         </h3>
@@ -1369,7 +1542,7 @@ export default function MusicPlayer() {
 
                     {player.currentSong.lyrics && (
                       <div className="p-5 bg-black/40 backdrop-blur rounded-2xl border border-white/5 w-full max-w-xl max-h-44 overflow-y-auto custom-scrollbar text-center">
-                        <p className="whitespace-pre-line text-zinc-300 text-sm leading-relaxed">{player.currentSong.lyrics}</p>
+                        <p className="selectable whitespace-pre-line text-zinc-300 text-sm leading-relaxed">{player.currentSong.lyrics}</p>
                       </div>
                     )}
                   </div>
@@ -1529,7 +1702,7 @@ export default function MusicPlayer() {
                     <div className="aspect-square bg-zinc-800 rounded-xl overflow-hidden mb-2 shadow-lg relative">
                       <img src={getCoverSrc(songs[0].cover)||COVER_PLACEHOLDER(200)} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" loading="lazy" decoding="async" alt="" />
                       <div className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition-colors flex items-center justify-center">
-                        <Play size={28} fill="white" className="text-white opacity-0 group-hover:opacity-100 transition-opacity drop-shadow-lg" />
+                        <Play size={28} fill="currentColor" className="text-white opacity-0 group-hover:opacity-100 transition-opacity drop-shadow-lg" />
                       </div>
                     </div>
                     <h3 className="font-semibold text-sm truncate">{name}</h3>
@@ -1609,7 +1782,7 @@ export default function MusicPlayer() {
           {activeView === 'settings' && (
             <SettingsView
               musicPaths={musicPaths} library={library} scanInfo={scanInfo}
-              onAddFolder={handleBrowseFolder} onRemovePath={handleRemovePath} onRescan={handleRescan}
+              onAddFolder={handleBrowseFolder} onRemovePath={handleRemovePath} onRescan={handleRescan} onFillMissing={handleFillMissing}
               settings={settings} onSettingChange={handleSettingChange}
               lastfm={lastfm}
               setEqGain={player.setEqGain} eqFiltersRef={player.eqFiltersRef} EQ_FREQS={player.EQ_FREQS}
@@ -1660,12 +1833,13 @@ export default function MusicPlayer() {
           <NowPlayingView
             currentSong={enrichedCurrentSong}
             isPlaying={player.isPlaying}
-            progress={player.progress}
             volume={player.volume}
             isMuted={player.isMuted}
             repeatMode={player.repeatMode}
             isShuffle={player.isShuffle}
             queue={player.queue}
+            queueIndex={player.queueIndex}
+            onJumpTo={player.jumpTo}
             handlePlayPause={player.handlePlayPause}
             handleNext={player.handleNext}
             handlePrev={player.handlePrev}
@@ -1763,8 +1937,11 @@ export default function MusicPlayer() {
 
         {/* Kolejka */}
         {isQueueOpen && (
-          <QueuePanel queue={player.queue} queueIndex={player.queueIndex} currentSong={player.currentSong}
-            onSelect={(song, idx) => { player.setQueueIndex(idx); player.setCurrentSong(song); player.setIsPlaying(true); }}
+          <QueuePanel queue={player.queue} queueIndex={player.queueIndex}
+            isPlaying={player.isPlaying} isShuffle={player.isShuffle}
+            manualUpcomingCount={player.manualUpcomingCount}
+            onClearUpcoming={player.clearUpcoming}
+            onSelect={(_song, idx) => player.jumpTo(idx)}
             onClose={() => closeOverlay('queue', () => setIsQueueOpen(false))}
             onRemove={player.removeFromQueue}
             onReorder={player.reorderQueue}
@@ -1815,9 +1992,13 @@ export default function MusicPlayer() {
           })}
         </div>
 
+        <div className="grid flex-shrink-0 transition-[grid-template-rows,opacity] duration-500 ease-in-out"
+          style={{ gridTemplateRows: uiHidden ? '0fr' : '1fr', opacity: uiHidden ? 0 : 1 }}>
+        {/* overflow-hidden tylko przy chowaniu, żeby nie przycinać wyskakujących elementów paska */}
+        <div className={`min-h-0 ${uiHidden ? 'overflow-hidden' : ''}`}>
         <PlayerBar
           currentSong={enrichedCurrentSong} isPlaying={player.isPlaying}
-          progress={player.progress} volume={player.volume} isMuted={player.isMuted}
+          volume={player.volume} isMuted={player.isMuted}
           repeatMode={player.repeatMode} isShuffle={player.isShuffle} queue={player.queue}
           setIsMuted={player.setIsMuted} setVolume={player.setVolume}
           setIsShuffle={player.setIsShuffle} cycleRepeat={player.cycleRepeat}
@@ -1836,6 +2017,8 @@ export default function MusicPlayer() {
           onEqualizer={toggleEqualizer} isEqualizerOpen={showEqualizer}
           radio={radioControls} onGoRadio={() => setActiveView('radio')}
         />
+        </div>
+        </div>
       </main>
 
       {/* Drag & Drop overlay */}

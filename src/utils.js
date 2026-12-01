@@ -114,6 +114,7 @@ export const THEMES = [
   { id: 'green',   label: 'Neon',    from: '#22c55e', to: '#10b981' },
   { id: 'orange',  label: 'Amber',   from: '#f97316', to: '#f59e0b' },
   { id: 'rose',    label: 'Rose',    from: '#f43f5e', to: '#ec4899' },
+  { id: 'retro',   label: 'Retro',   from: '#a3e635', to: '#facc15' },
 ];
 
 export function applyTheme(themeId) {

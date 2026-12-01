@@ -1,0 +1,8 @@
+{
+  "name": "abstract-socket",
+  "version": "2.1.1-neonpulse-stub",
+  "description": "Zaślepka: natywny abstract-socket nie kompiluje się pod nowym Electronem, a dbus-next ładuje go tylko dla adresów unix:abstract=.",
+  "main": "index.js",
+  "license": "SEE LICENSE IN ../../../LICENSE",
+  "private": true
+}

@@ -4,11 +4,12 @@
  * - scrobble gdy utwór odtworzony >50% lub >4 minuty
  */
 import { useEffect, useRef, useCallback, useState } from 'react';
+import { progressStore } from './progressStore';
 
 const API_URL = (typeof window !== 'undefined' && window.location?.protocol === 'http:')
   ? '/api' : 'http://localhost:3001/api';
 
-export function useLastFm(currentSong, isPlaying, progress) {
+export function useLastFm(currentSong, isPlaying) {
   const [config,     setConfig]     = useState(null); // { configured, username, hasSession }
   const [lastfmOn,   setLastfmOn]   = useState(() => {
     try {
@@ -59,7 +60,13 @@ export function useLastFm(currentSong, isPlaying, progress) {
 
     const dur = currentSong.duration || 0;
     const threshold = Math.min(dur * 0.5, 240);
-    if (threshold > 0 && progress >= threshold) {
+    if (threshold <= 0) return;
+
+    // Subskrypcja pozycji zamiast zależności efektu: hook żyje w MusicPlayer,
+    // więc czytanie pozycji jako stanu renderowałoby całą aplikację co tick.
+    const check = () => {
+      if (scrobbledRef.current === currentSong.id) return;
+      if (progressStore.get() < threshold) return;
       scrobbledRef.current = currentSong.id;
       fetch(`${API_URL}/lastfm/scrobble`, {
         method: 'POST',
@@ -72,8 +79,11 @@ export function useLastFm(currentSong, isPlaying, progress) {
           timestamp: Math.floor((startTimeRef.current || Date.now()) / 1000),
         }),
       }).catch(() => {});
-    }
-  }, [currentSong?.id, progress, isPlaying, isActive]);
+    };
+    check();
+    return progressStore.subscribe(check);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentSong?.id, isPlaying, isActive]);
 
   // Reset scrobble na zmianie utworu
   useEffect(() => {

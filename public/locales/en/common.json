@@ -210,5 +210,9 @@
   "tracksCount_one": "{{count}} track",
   "tracksCount_few": "{{count}} tracks",
   "tracksCount_many": "{{count}} tracks",
-  "tracksCount_other": "{{count}} tracks"
+  "tracksCount_other": "{{count}} tracks",
+  "windowMinimize": "Minimize",
+  "windowMaximize": "Maximize",
+  "windowRestore": "Restore",
+  "windowClose": "Close"
 }

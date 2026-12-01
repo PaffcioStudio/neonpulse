@@ -1,12 +1,12 @@
-import React, { useCallback, memo, useState, useMemo, useEffect, useRef } from 'react';
+import React, { useCallback, memo, useState, useMemo, useEffect, useLayoutEffect, useRef } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import { Play, Volume2, Heart, MoreVertical, Music2, ChevronUp, ChevronDown, ChevronsUpDown, Star, Tag } from 'lucide-react';
 import { formatTime, getCoverSrc, COVER_PLACEHOLDER } from '../../utils';
 
-const TrackRow = memo(function TrackRow({ song, index, isCurrent, isPlaying, compact, selected, onPlay, onFavorite, onContextMenu, onSelect, rowRef }) {
+const TrackRow = memo(function TrackRow({ song, index, isCurrent, isPlaying, compact, selected, onPlay, onFavorite, onContextMenu, onSelect }) {
   return (
     <div
-      ref={rowRef}
       className={`relative flex items-center gap-3 px-3 rounded-lg cursor-pointer group transition-all border ${
         compact ? 'py-1.5' : 'py-2.5'
       } ${
@@ -17,10 +17,10 @@ const TrackRow = memo(function TrackRow({ song, index, isCurrent, isPlaying, com
           : 'border-transparent hover:bg-white/[0.04] hover:border-white/[0.04]'
       }`}
       onClick={e => {
-        if (e.ctrlKey || e.metaKey || e.shiftKey) { e.preventDefault(); onSelect?.(); }
-        else onPlay();
+        if (e.ctrlKey || e.metaKey || e.shiftKey) { e.preventDefault(); onSelect?.(song.id); }
+        else onPlay(song);
       }}
-      onContextMenu={onContextMenu}
+      onContextMenu={e => onContextMenu(e, song)}
     >
       {/* Numer / play / checkbox */}
       <div className="w-7 text-center flex-shrink-0 flex items-center justify-center">
@@ -89,11 +89,11 @@ const TrackRow = memo(function TrackRow({ song, index, isCurrent, isPlaying, com
 
       {/* Akcje */}
       <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0">
-        <button onClick={e => { e.stopPropagation(); onFavorite(); }}
+        <button onClick={e => { e.stopPropagation(); onFavorite(song.id); }}
           className={`p-1.5 rounded transition-colors ${song.isFavorite ? 'text-red-400' : 'text-zinc-600 hover:text-zinc-300'}`}>
           <Heart size={12} fill={song.isFavorite ? 'currentColor' : 'none'} />
         </button>
-        <button onClick={e => { e.stopPropagation(); onContextMenu(e); }} className="text-zinc-700 hover:text-zinc-300 transition-colors p-1.5">
+        <button onClick={e => { e.stopPropagation(); onContextMenu(e, song); }} className="text-zinc-700 hover:text-zinc-300 transition-colors p-1.5">
           <MoreVertical size={14} />
         </button>
       </div>
@@ -118,12 +118,34 @@ function SortHeader({ label, field, sort, onSort, className = '' }) {
   );
 }
 
+// Powyżej tego progu lista jest wirtualizowana (w DOM są tylko widoczne wiersze).
+// Krótkie listy (album, artysta) renderujemy zwyczajnie.
+const VIRTUALIZE_FROM = 80;
+
+function findScrollParent(el) {
+  let node = el?.parentElement;
+  while (node && node !== document.body) {
+    const oy = getComputedStyle(node).overflowY;
+    if (oy === 'auto' || oy === 'scroll') return node;
+    node = node.parentElement;
+  }
+  return null;
+}
+
 export default function TrackList({ songs, currentSong, isPlaying, compact, onPlay, onFavorite, onContextMenu, emptyMessage, showSort = true, onBulkEdit, autoScrollCurrent = false, animationsEnabled = true }) {
   const { t } = useTranslation(['common', 'library']);
   const [sort, setSort] = useState({ field: null, dir: 'asc' });
   const [selected, setSelected] = useState(new Set());
-  const currentRowRef = useRef(null);
   const didAutoScrollRef = useRef(false);
+  const rowsRef = useRef(null);
+  const [scrollEl, setScrollEl] = useState(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
+
+  // Rodzic przekazuje callbacki jako nowe funkcje przy każdym renderze.
+  // Trzymamy je w refie, a wiersze dostają stałe referencje, dzięki czemu
+  // memo(TrackRow) faktycznie pomija wiersze, które się nie zmieniły.
+  const handlersRef = useRef({ onPlay, onFavorite, onContextMenu });
+  handlersRef.current = { onPlay, onFavorite, onContextMenu };
 
   const handleSort = (field) => {
     setSort(prev =>
@@ -147,6 +169,8 @@ export default function TrackList({ songs, currentSong, isPlaying, compact, onPl
     });
   }, [songs, sort]);
 
+  const virtualize = sorted.length >= VIRTUALIZE_FROM;
+
   const toggleSelect = useCallback((id) => {
     setSelected(prev => {
       const next = new Set(prev);
@@ -155,25 +179,67 @@ export default function TrackList({ songs, currentSong, isPlaying, compact, onPl
     });
   }, []);
 
+  const handlePlay = useCallback((song) => {
+    setSelected(prev => (prev.size ? new Set() : prev));
+    handlersRef.current.onPlay(song);
+  }, []);
+  const handleFavorite = useCallback((id) => handlersRef.current.onFavorite(id), []);
+  const handleContextMenu = useCallback((e, song) => handlersRef.current.onContextMenu(e, song), []);
+
   const clearSelection = () => setSelected(new Set());
   const selectedSongs = sorted.filter(s => selected.has(s.id));
 
+  // ── Wirtualizacja ───────────────────────────────────────────
+  useLayoutEffect(() => {
+    if (!virtualize) return;
+    setScrollEl(findScrollParent(rowsRef.current));
+  }, [virtualize]);
+
+  // Odległość listy od początku przewijanego kontenera (nagłówek widoku,
+  // pasek zaznaczenia, inne sekcje nad listą).
+  useLayoutEffect(() => {
+    if (!virtualize || !scrollEl || !rowsRef.current) return;
+    const update = () => {
+      if (!rowsRef.current) return;
+      const m = rowsRef.current.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top + scrollEl.scrollTop;
+      setScrollMargin(prev => (Math.abs(prev - m) > 0.5 ? m : prev));
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(scrollEl);
+    if (scrollEl.firstElementChild) ro.observe(scrollEl.firstElementChild);
+    return () => ro.disconnect();
+  }, [virtualize, scrollEl, selected.size > 0, showSort, compact]);
+
+  const rowEstimate = compact ? 34 : 60;
+  const virtualizer = useVirtualizer({
+    count: virtualize ? sorted.length : 0,
+    getScrollElement: () => scrollEl,
+    estimateSize: () => rowEstimate,
+    overscan: 10,
+    scrollMargin,
+    getItemKey: i => sorted[i]?.id ?? i,
+  });
+
   useEffect(() => {
     if (!autoScrollCurrent || !currentSong?.id || didAutoScrollRef.current) return;
-    if (!sorted.some(s => s.id === currentSong.id)) return;
+    const idx = sorted.findIndex(s => s.id === currentSong.id);
+    if (idx < 0) return;
+    if (virtualize && !scrollEl) return; // poczekaj na kontener
     didAutoScrollRef.current = true;
     setTimeout(() => {
-      currentRowRef.current?.scrollIntoView({
-        block: 'center',
-        behavior: animationsEnabled ? 'smooth' : 'auto',
-      });
+      if (virtualize) {
+        // Przy dynamicznych wysokościach płynne przewijanie bywa niedokładne.
+        virtualizer.scrollToIndex(idx, { align: 'center' });
+      } else {
+        rowsRef.current?.children[idx]?.scrollIntoView({
+          block: 'center',
+          behavior: animationsEnabled ? 'smooth' : 'auto',
+        });
+      }
     }, 80);
-  }, [autoScrollCurrent, currentSong?.id, sorted, animationsEnabled]);
-
-  const handlePlay = useCallback((song) => {
-    setSelected(new Set());
-    onPlay(song);
-  }, [onPlay]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoScrollCurrent, currentSong?.id, sorted, animationsEnabled, virtualize, scrollEl]);
 
   if (songs.length === 0) {
     return (
@@ -183,6 +249,24 @@ export default function TrackList({ songs, currentSong, isPlaying, compact, onPl
       </div>
     );
   }
+
+  const renderRow = (song, i) => {
+    const isCurrent = currentSong?.id === song.id;
+    return (
+      <TrackRow
+        song={song}
+        index={i}
+        isCurrent={isCurrent}
+        isPlaying={isCurrent && isPlaying}
+        compact={compact}
+        selected={selected.has(song.id)}
+        onPlay={handlePlay}
+        onFavorite={handleFavorite}
+        onContextMenu={handleContextMenu}
+        onSelect={toggleSelect}
+      />
+    );
+  };
 
   return (
     <div>
@@ -218,24 +302,31 @@ export default function TrackList({ songs, currentSong, isPlaying, compact, onPl
         </div>
       )}
       <p className="text-[10px] text-zinc-700 px-3 mb-1">{t('multiSelectHint', { ns: 'library' })}</p>
-      <div className="space-y-0.5">
-        {sorted.map((song, i) => (
-          <TrackRow
-            key={song.id}
-            song={song}
-            index={i}
-            isCurrent={currentSong?.id === song.id}
-            isPlaying={isPlaying}
-            compact={compact}
-            selected={selected.has(song.id)}
-            rowRef={currentSong?.id === song.id ? currentRowRef : null}
-            onPlay={() => handlePlay(song)}
-            onFavorite={() => onFavorite(song.id)}
-            onContextMenu={e => onContextMenu(e, song)}
-            onSelect={() => toggleSelect(song.id)}
-          />
-        ))}
-      </div>
+
+      {virtualize ? (
+        <div ref={rowsRef} style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
+          {virtualizer.getVirtualItems().map(item => (
+            <div
+              key={item.key}
+              data-index={item.index}
+              ref={virtualizer.measureElement}
+              style={{
+                position: 'absolute', top: 0, left: 0, width: '100%',
+                transform: `translateY(${item.start - scrollMargin}px)`,
+                paddingBottom: 2,
+              }}
+            >
+              {renderRow(sorted[item.index], item.index)}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div ref={rowsRef} className="space-y-0.5">
+          {sorted.map((song, i) => (
+            <React.Fragment key={song.id}>{renderRow(song, i)}</React.Fragment>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

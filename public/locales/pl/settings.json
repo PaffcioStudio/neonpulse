@@ -53,7 +53,7 @@
   "mprisEnabled": "Integracja MPRIS (Linux)",
   "mprisEnabledDesc": "Kontrola z klawiszy multimedialnych, panelu systemowego i KDE Connect",
   "theme": "Motyw kolorystyczny",
-  "themeDesc": "Zmienia kolor akcentu w całym interfejsie – natychmiast",
+  "themeDesc": "Zmienia kolory całego interfejsu i wszystkich wizualizacji",
   "interface": "Interfejs",
   "transitionAnimations": "Animacje przejść",
   "transitionAnimationsDesc": "Płynne slide'y przy zmianie zakładek i widoków",
@@ -75,7 +75,11 @@
     "tunnel": "Tunel",
     "tunnelDesc": "Geometryczne pierścienie basu",
     "aurora": "Zorza",
-    "auroraDesc": "Płynne fale średnich tonów"
+    "auroraDesc": "Płynne fale średnich tonów",
+    "orbit": "Orbita",
+    "orbitDesc": "Pierścień postępu, fala pioruna i słupki basu",
+    "horizon": "Horyzont",
+    "horizonDesc": "Synthwave: słońce, góry z widma i siatka"
   },
   "playerBarButtons": "Pasek odtwarzacza – przyciski",
   "playerBarButtonsDesc": "Pokaż lub ukryj przyciski widoczne obok suwaka głośności",
@@ -145,5 +149,63 @@
   "webAudioDesc": "Wizualizacja i EQ",
   "mprisDesc": "Integracja z Linux",
   "lucideDesc": "Ikony",
-  "nodejsDesc": "Środowisko wykonania"
+  "nodejsDesc": "Środowisko wykonania",
+  "windowSettings": "Okno",
+  "windowSettingsDesc": "Wygląd ramki okna aplikacji",
+  "customTitleBar": "Własna belka okna",
+  "customTitleBarDesc": "Przyciski okna w górnym pasku aplikacji zamiast systemowej ramki",
+  "restartRequired": "Zmiana ramki okna zadziała po ponownym uruchomieniu.",
+  "restartNow": "Uruchom ponownie",
+  "idleHideUi": "Ukrywaj interfejs przy bezczynności",
+  "idleHideUiDesc": "Na ekranie Teraz gramy płynnie chowa panel boczny, górny pasek i sterowanie, zostawiając samą wizualizację. Ruch myszą lub klawisz przywraca interfejs.",
+  "idleHideDelay": "Czas bezczynności",
+  "themes": {
+    "fuchsia": {
+      "name": "Fuksja",
+      "desc": "Neonowa noc: fiolet, indygo i cyjan"
+    },
+    "cyan": {
+      "name": "Ocean",
+      "desc": "Chłodny granat, błękit i fiolet"
+    },
+    "green": {
+      "name": "Neon",
+      "desc": "Cyfrowa zieleń z żółtym błyskiem"
+    },
+    "orange": {
+      "name": "Bursztyn",
+      "desc": "Ciepły zachód: pomarańcz i czerwień"
+    },
+    "rose": {
+      "name": "Róża",
+      "desc": "Róż i malina ze złotym akcentem"
+    },
+    "retro": {
+      "name": "Retro",
+      "desc": "Odtwarzacze z przełomu wieków: grafit i zielony LCD"
+    }
+  },
+  "neutralText": "Czytelny, neutralny tekst",
+  "neutralTextDesc": "Opisy i teksty drugorzędne w jaśniejszej, zwykłej szarości zamiast w odcieniu motywu. Tła i akcenty bez zmian.",
+  "fillMissing": "Uzupełnij dane z plików",
+  "fillMissingDesc": "Ponowny odczyt tagów bez nadpisywania Twoich zmian",
+  "fillMissingButton": "Uzupełnij",
+  "fillMissingInfo": "Czyta tagi wszystkich utworów i uzupełnia tylko braki w bazie: długość (gdy jest zerowa lub błędna), gatunek, rok, wykonawcę, album, okładkę, ReplayGain i tekst. Niczego wypełnionego nie nadpisuje, w tym zmian z edytora tagów i okładek pobranych z internetu.",
+  "fillMissingDone": "Uzupełniono dane {{updated}} z {{checked}} utworów",
+  "fillMissingNothing": "Sprawdzono {{checked}} utworów, nic nie wymagało uzupełnienia",
+  "fillMissingError": "Nie udało się uzupełnić danych z plików",
+  "advanced": "Zaawansowane",
+  "advancedDesc": "Ustawienia dla doświadczonych użytkowników",
+  "renderMode": "Renderowanie",
+  "renderModeDesc": "Karta graficzna odciąża procesor i daje płynniejsze wizualizacje oraz przewijanie.",
+  "renderMode_auto": "Automatycznie",
+  "renderMode_autoDesc": "GPU, a przy błędzie karty samo przełącza się na CPU",
+  "renderMode_gpu": "Zawsze GPU",
+  "renderMode_gpuDesc": "Bez automatycznego przełączania",
+  "renderMode_cpu": "Zawsze CPU",
+  "renderMode_cpuDesc": "Renderowanie programowe, najbezpieczniejsze",
+  "renderActive": "Obecnie",
+  "renderFellBack": "Bezpiecznik przełączył na CPU: {{reason}}. Wybierz „Automatycznie” lub „Zawsze GPU”, aby spróbować ponownie.",
+  "renderForcedByArgs": "GPU jest wyłączone parametrem --disable-gpu w poleceniu uruchamiającym (np. starszy skrót /usr/local/bin/neonpulse). Zainstaluj ponownie paczkę, aby to usunąć.",
+  "renderRestart": "Zmiana renderowania zadziała po ponownym uruchomieniu."
 }

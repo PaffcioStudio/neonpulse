@@ -276,7 +276,7 @@ function StationRow({ station, isActive, isPlaying, isLoading, hasError, onToggl
               ? <img src={station.favicon} alt="" className="w-full h-full object-cover" onError={() => setIconFailed(true)} />
               : station.type === 'openfm'
                 ? <span className="text-sm font-extrabold text-white drop-shadow">{getStationInitial(station.name)}</span>
-                : <Play size={15} fill="white" className="text-white ml-0.5" />}
+                : <Play size={15} fill="currentColor" className="text-white ml-0.5" />}
       </button>
 
       <div className="flex-1 min-w-0">
